@@ -43,6 +43,10 @@ class HeadlessProbe:
         self.contacts = {}
         self.server_user_count = None
         self.my_id = ""
+        self.poll_successes = 0
+        self.last_http_status = None
+        self.last_response_keys = []
+        self.last_response_bytes = 0
         self._task = None
         self._session = None
 
@@ -85,11 +89,21 @@ class HeadlessProbe:
             try:
                 async with self._session.post(self.url, data=_form_pairs(self.payload())) as response:
                     text = await response.text()
+                    self.last_http_status = response.status
+                    self.last_response_bytes = len(text.encode("utf-8", errors="ignore"))
                     if response.status >= 400:
                         raise RuntimeError(f"HTTP {response.status}: {text[:80]}")
                     data = json.loads(text)
+                if not isinstance(data, dict):
+                    raise RuntimeError("GeoFS response was not a JSON object")
+                self.last_response_keys = sorted(str(k)[:40] for k in data.keys())[:24]
                 self._consume(data)
-                self.state = "connected"
+                self.poll_successes += 1
+                # Transport success is not the same thing as a complete multiplayer handshake.
+                if any(k in data for k in ("myId", "users", "userCount", "serverTime")):
+                    self.state = "connected"
+                else:
+                    self.state = "protocol_mismatch"
                 self.last_error = None
             except asyncio.CancelledError:
                 raise
@@ -99,14 +113,15 @@ class HeadlessProbe:
             await asyncio.sleep(self.interval)
 
     def _consume(self, data):
-        if not isinstance(data, dict):
-            return
         if data.get("myId") is not None:
             self.my_id = str(data["myId"])
         if isinstance(data.get("userCount"), int):
             self.server_user_count = data["userCount"]
         now = time.monotonic()
-        for user in data.get("users", []):
+        users = data.get("users", [])
+        if not isinstance(users, list):
+            users = []
+        for user in users:
             if not isinstance(user, dict) or not isinstance(user.get("co"), list):
                 continue
             uid = str(user.get("id") or "")
@@ -131,6 +146,11 @@ class HeadlessProbe:
             "state": self.state,
             "contacts": len(self.contacts),
             "server_user_count": self.server_user_count,
+            "my_id_assigned": bool(self.my_id),
+            "poll_successes": self.poll_successes,
+            "last_http_status": self.last_http_status,
+            "last_response_keys": self.last_response_keys,
+            "last_response_bytes": self.last_response_bytes,
             "last_error": self.last_error,
         }
 
