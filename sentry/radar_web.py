@@ -62,7 +62,7 @@ h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-si
 </style>
 </head><body><div id="map"></div><div id="hud">
 <h1>RAF SENTRY — GLOBAL GEOFS RADAR</h1>
-<div class="sub">Experimental live operational picture. Borders are independent overlays; territorial sea layer uses the global 12 NM Marine Regions dataset.</div>
+<div class="sub">Experimental radar. Satellite imagery and territorial boundaries are separate layers; aircraft appear only after verified multiplayer telemetry.</div>
 <div class="row"><span class="pill" id="count">0 contacts</span><span class="pill" id="state">starting</span><span class="pill" id="server">server ?</span></div>
 <div class="row" style="margin-top:8px"><input id="search" placeholder="Search callsign / force / aircraft"></div>
 <div class="status" id="diag"></div>
@@ -71,7 +71,9 @@ h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-si
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const map=L.map('map',{worldCopyJump:true,preferCanvas:true}).setView([20,0],2);
-const base=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+const street=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap contributors'});
+const satellite=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri, Maxar, Earthstar Geographics and the GIS User Community'}).addTo(map);
+const base=satellite;
 
 // Explicit sovereign boundary overlays so the radar does not depend on a basemap style.
 const borderPane=map.createPane('borderPane'); borderPane.style.zIndex=430; borderPane.style.pointerEvents='none';
@@ -93,7 +95,7 @@ async function loadGeoJSON(url,target,style){
 }
 loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',landBorders,{color:'#65ff87',weight:1.25,opacity:.92});
 loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson',coastlines,{color:'#dcffe4',weight:.85,opacity:.78});
-L.control.layers({'OpenStreetMap':base},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea},{collapsed:true,position:'topright'}).addTo(map);
+L.control.layers({'Satellite imagery':satellite,'OpenStreetMap':street},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea},{collapsed:true,position:'topright'}).addTo(map);
 
 const layer=L.layerGroup().addTo(map), markers=new Map(); let data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -102,7 +104,7 @@ function render(){layer.clearLayers();markers.clear();const list=document.getEle
  for(const c of data){if(!visible(c))continue;shown++;const icon=L.divIcon({className:'',html:`<div style="transform:rotate(${Number(c.heading)||0}deg);font-size:20px;text-shadow:0 0 3px #000;color:#ffef7a">▲</div>`,iconSize:[20,20],iconAnchor:[10,10]});const m=L.marker([c.lat,c.lon],{icon,pane:'radarPane'}).addTo(layer);markers.set(c.id,m);m.bindPopup(`<b>${esc(c.callsign)}</b><br>${esc(c.force)} — ${esc(c.status)}<br>AC ${esc(c.aircraft)} · ${Number(c.alt_ft).toLocaleString()} ft · HDG ${esc(c.heading)}°<br>${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}<br>age ${esc(c.age_s)} s`);
  const d=document.createElement('div');d.className='contact';const a=document.createElement('div');a.className='cs';a.textContent=c.callsign;const b=document.createElement('div');b.className='meta';b.textContent=`${c.force} · AC ${c.aircraft ?? '?'} · ${Number(c.alt_ft).toLocaleString()} ft · ${c.age_s}s`;d.append(a,b);d.onclick=()=>{map.setView([c.lat,c.lon],Math.max(map.getZoom(),6));m.openPopup()};list.appendChild(d)}
  document.getElementById('count').textContent=`${shown}/${data.length} contacts`}
-async function refresh(){try{const r=await fetch('/api/radar',{cache:'no-store'}),j=await r.json();data=j.contacts||[];const s=j.source_state||{};document.getElementById('state').textContent=s.state||'unknown';document.getElementById('server').textContent=`server ${s.server_user_count ?? '?'}`;document.getElementById('diag').textContent=`HTTP ${s.last_http_status ?? '?'} · polls ${s.poll_successes ?? 0} · myId ${s.my_id_assigned?'yes':'no'} · payload ${s.last_response_bytes ?? 0} B`;render()}catch(e){document.getElementById('state').textContent='radar API error'}}
+async function refresh(){try{const r=await fetch('/api/radar',{cache:'no-store'}),j=await r.json();data=j.contacts||[];const s=j.source_state||{};document.getElementById('state').textContent=s.my_id_assigned?(s.state||'unknown'):'NO GEOFS SESSION';document.getElementById('server').textContent=`server ${s.server_user_count ?? '?'}`;document.getElementById('diag').textContent=`HTTP ${s.last_http_status ?? '?'} · polls ${s.poll_successes ?? 0} · myId ${s.my_id_assigned?'yes':'no'} · payload ${s.last_response_bytes ?? 0} B · keys ${(s.last_response_keys||[]).join(',')}`;render()}catch(e){document.getElementById('state').textContent='radar API error'}}
 document.getElementById('search').addEventListener('input',render);refresh();setInterval(refresh,2000);
 </script></body></html>'''
 
