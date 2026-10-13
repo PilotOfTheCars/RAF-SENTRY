@@ -25,3 +25,9 @@ Run tests: `python -m unittest discover -s tests -v`.
 - Render free service instances may sleep, restart, exhaust allowance, or change availability; HTTP monitoring does not guarantee continuous Discord Gateway connectivity.
 - SQLite on free Render instances is ephemeral. Data may disappear on restart or redeployment.
 - The GMRP Code remains authoritative; this bot does not validate combat. UTP hostile classification is RAF operational policy, not an engagement authorisation.
+
+
+## v0.2 staff moderation (lightweight)
+Commands: `/sentry_warn`, `/sentry_timeout`, `/sentry_kick`, `/sentry_ban`, `/sentry_announce`, `/sentry_modhistory`. Permissions are checked on the invoking user; kick/ban/announce require `confirm=true`. `@everyone` requires `everyone=true` and the staff member's Mention Everyone permission. The bot also needs the matching Discord permissions and role hierarchy. Optional `SENTRY_MOD_LOG_CHANNEL_ID` sends log messages to a channel in the same server. Audit records are stored in SQLite; on Render Free these records are **not durable** across instance replacement or redeployment. This version does not run automated message scanning and does not need privileged member/message content intents.
+
+After GitHub pushes, Render normally redeploys automatically if auto-deploy is enabled. Check `/health` and Render logs. Newly synced global Discord commands may take time to appear.
