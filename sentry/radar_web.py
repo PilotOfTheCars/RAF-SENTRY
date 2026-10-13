@@ -58,7 +58,7 @@ RADAR_HTML = r'''<!doctype html>
 <style>
 html,body,#map{height:100%;margin:0;background:#050805;color:#d7ffdc;font:14px system-ui,sans-serif}
 #hud{position:absolute;z-index:1000;top:12px;left:12px;width:min(410px,calc(100% - 24px));background:rgba(3,12,5,.94);border:1px solid #3ac45b;border-radius:10px;box-shadow:0 0 24px #000;padding:12px;box-sizing:border-box}
-h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-size:11px;opacity:.72;margin-bottom:8px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{border:1px solid #315d3a;border-radius:999px;padding:3px 7px;background:#08140a}input{flex:1;min-width:130px;background:#071009;color:#eaffed;border:1px solid #315d3a;border-radius:7px;padding:7px}.status{margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}.list{margin-top:8px;max-height:210px;overflow:auto;border-top:1px solid #24442a}.contact{padding:7px 2px;border-bottom:1px solid #162d1b;cursor:pointer}.contact:hover{background:#0a190d}.cs{font-weight:700;color:#fff}.meta{font-size:11px;opacity:.72}.legend{margin-top:8px;border-top:1px solid #24442a;padding-top:7px;font-size:11px;line-height:1.6}.sw{display:inline-block;width:18px;height:3px;margin-right:6px;vertical-align:middle}.sw.land{background:#74ff90}.sw.coast{background:#d5ffe0}.sw.sea{height:8px;background:rgba(44,136,255,.45);border:1px solid #4fa3ff}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#071009;color:#eaffed}.leaflet-control-attribution{font-size:9px}.leaflet-control-layers{background:rgba(3,12,5,.92);color:#d7ffdc;border:1px solid #315d3a}
+h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-size:11px;opacity:.72;margin-bottom:8px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{border:1px solid #315d3a;border-radius:999px;padding:3px 7px;background:#08140a}input{flex:1;min-width:130px;background:#071009;color:#eaffed;border:1px solid #315d3a;border-radius:7px;padding:7px}.status{margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}.list{margin-top:8px;max-height:210px;overflow:auto;border-top:1px solid #24442a}.contact{padding:7px 2px;border-bottom:1px solid #162d1b;cursor:pointer}.contact:hover{background:#0a190d}.cs{font-weight:700;color:#fff}.meta{font-size:11px;opacity:.72}.legend{margin-top:8px;border-top:1px solid #24442a;padding-top:7px;font-size:11px;line-height:1.6}.sw{display:inline-block;width:18px;height:3px;margin-right:6px;vertical-align:middle}.sw.land{background:#74ff90}.sw.coast{background:#d5ffe0}.sw.sea{height:8px;background:rgba(44,136,255,.45);border:1px solid #4fa3ff}.icao-label{background:rgba(2,12,6,.86);border:1px solid #63f59a;border-radius:4px;color:#b6ffd0;font:bold 11px ui-monospace,monospace;padding:2px 4px;white-space:nowrap;box-shadow:0 1px 4px #000}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#071009;color:#eaffed}.leaflet-control-attribution{font-size:9px}.leaflet-control-layers{background:rgba(3,12,5,.92);color:#d7ffdc;border:1px solid #315d3a}
 </style>
 </head><body><div id="map"></div><div id="hud">
 <h1>RAF SENTRY — GLOBAL GEOFS RADAR</h1>
@@ -95,8 +95,58 @@ async function loadGeoJSON(url,target,style){
 }
 loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',landBorders,{color:'#65ff87',weight:1.25,opacity:.92});
 loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson',coastlines,{color:'#dcffe4',weight:.85,opacity:.78});
-L.control.layers({'Satellite imagery':satellite,'OpenStreetMap':street},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea},{collapsed:true,position:'topright'}).addTo(map);
+L.control.layers({'Satellite imagery':satellite,'OpenStreetMap':street},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea,'Airport ICAO labels':airportLayer},{collapsed:true,position:'topright'}).addTo(map);
 
+// Airport labels are loaded once on first useful zoom, and filtered to viewport.
+// Source: OurAirports open dataset. Client-side only: zero extra Render RAM.
+const airportLayer=L.layerGroup().addTo(map);
+let airports=null, airportLoading=false, airportError=false;
+function csvRows(csv){
+ const rows=[];let row=[],field='',quoted=false;
+ for(let i=0;i<csv.length;i++){const ch=csv[i];
+  if(ch==='"'){if(quoted&&csv[i+1]==='"'){field+='"';i++}else quoted=!quoted}
+  else if(ch===','&&!quoted){row.push(field);field=''}
+  else if((ch==='\\n'||ch==='\\r')&&!quoted){if(ch==='\\r'&&csv[i+1]==='\\n')i++;row.push(field);if(row.length>1)rows.push(row);row=[];field=''}
+  else field+=ch;
+ }
+ if(field||row.length){row.push(field);rows.push(row)}return rows;
+}
+async function loadAirports(){
+ if(airports||airportLoading||airportError)return;
+ airportLoading=true;
+ try{
+  const response=await fetch('https://raw.githubusercontent.com/datasets/airport-codes/master/data/airport-codes.csv');
+  if(!response.ok)throw Error('Airport dataset HTTP '+response.status);
+  const rows=csvRows(await response.text()),header=rows.shift();
+  const ix=name=>header.indexOf(name), ident=ix('ident'),icao=ix('gps_code'),type=ix('type'),latlon=ix('coordinates'),name=ix('name'),iata=ix('iata_code');
+  if([ident,icao,type,latlon,name,iata].some(n=>n<0))throw Error('Airport dataset schema changed');
+  airports=[];
+  for(const row of rows){
+   const t=row[type],code=(row[icao]||row[ident]||'').trim().toUpperCase();
+   if(!['large_airport','medium_airport','small_airport'].includes(t)||!/^[A-Z]{4}$/.test(code))continue;
+   const pair=(row[latlon]||'').split(',').map(Number);
+   if(pair.length!==2||!Number.isFinite(pair[0])||!Number.isFinite(pair[1]))continue;
+   airports.push({lat:pair[1],lon:pair[0],code,type:t,name:row[name],iata:row[iata]});
+  }
+  renderAirports();
+ }catch(e){airportError=true;console.warn('Airport labels unavailable:',e)}
+ finally{airportLoading=false}
+}
+function renderAirports(){
+ airportLayer.clearLayers();if(!map.hasLayer(airportLayer))return;
+ const z=map.getZoom();if(z<6||!airports)return;
+ const bounds=map.getBounds().pad(.1),max=z<9?200:z<12?450:850;
+ let shown=0;
+ for(const a of airports){
+  if(z<9&&a.type!=='large_airport')continue;
+  if(z<12&&a.type==='small_airport')continue;
+  if(!bounds.contains([a.lat,a.lon]))continue;
+  const marker=L.marker([a.lat,a.lon],{icon:L.divIcon({className:'',html:'<span class="icao-label">'+a.code+'</span>',iconSize:[48,18],iconAnchor:[24,9]}),interactive:true});
+  marker.bindPopup('<b>'+esc(a.code)+'</b> — '+esc(a.name)+'<br>IATA: '+esc(a.iata||'N/A')+'<br>'+a.lat.toFixed(5)+', '+a.lon.toFixed(5));
+  marker.addTo(airportLayer);if(++shown>=max)break;
+ }
+}
+map.on('moveend zoomend',()=>{if(map.getZoom()>=6&&!airports)loadAirports();renderAirports()});
 const layer=L.layerGroup().addTo(map), markers=new Map(); let data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function visible(c){const q=document.getElementById('search').value.trim().toUpperCase();return !q||[c.callsign,c.force,c.status,c.aircraft].join(' ').toUpperCase().includes(q)}
