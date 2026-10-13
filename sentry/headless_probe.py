@@ -100,8 +100,10 @@ class HeadlessProbe:
                 self._consume(data)
                 self.poll_successes += 1
                 # Transport success is not the same thing as a complete multiplayer handshake.
-                if any(k in data for k in ("myId", "users", "userCount", "serverTime")):
+                if self.my_id:
                     self.state = "connected"
+                elif any(k in data for k in ("myId", "users", "userCount", "serverTime")):
+                    self.state = "awaiting_session"
                 else:
                     self.state = "protocol_mismatch"
                 self.last_error = None
