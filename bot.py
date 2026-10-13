@@ -1,6 +1,8 @@
-"""RAF SENTRY v0.1 — Discord command and template engine (no live radar)."""
+"""RAF SENTRY v0.1 — Discord bot with Render HTTP health endpoint."""
+import asyncio
 import logging
 import os
+from aiohttp import web
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -11,10 +13,33 @@ from sentry.storage import Store
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.getenv("DISCORD_BOT_TOKEN")
 if not TOKEN:
-    raise SystemExit("Set DISCORD_BOT_TOKEN in the hosting environment (never in GitHub).")
+    raise SystemExit("Set DISCORD_BOT_TOKEN in Render Environment (never in GitHub).")
 
-bot = commands.Bot(command_prefix="!sentry-", intents=discord.Intents.default())
+intents = discord.Intents.default()
+intents.members = os.getenv("SENTRY_MEMBERS_INTENT", "false").lower() == "true"
+intents.message_content = os.getenv("SENTRY_MESSAGE_CONTENT_INTENT", "false").lower() == "true"
+bot = commands.Bot(command_prefix="!sentry-", intents=intents)
 store = Store(os.getenv("SENTRY_DB_PATH", "./sentry.sqlite3"))
+
+
+async def health(request):
+    return web.json_response({"service": "RAF SENTRY", "discord_connected": bot.is_ready(), "live_geofs_radar": False})
+
+
+async def homepage(request):
+    return web.Response(text="RAF SENTRY online. Status: /health\n", content_type="text/plain")
+
+
+async def run_web():
+    app = web.Application()
+    app.router.add_get("/", homepage)
+    app.router.add_get("/health", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    await web.TCPSite(runner, host="0.0.0.0", port=port).start()
+    logging.info("Health HTTP server listening on port %s", port)
+    return runner
 
 
 @bot.event
@@ -85,4 +110,13 @@ async def setup_hook():
     await bot.tree.sync()
 
 
-bot.run(TOKEN, allowed_mentions=discord.AllowedMentions.none())
+async def main():
+    runner = await run_web()
+    try:
+        await bot.start(TOKEN)
+    finally:
+        await runner.cleanup()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
