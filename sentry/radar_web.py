@@ -1,5 +1,4 @@
 """Tiny browser-rendered world map for contacts already present in SENTRY memory."""
-import json
 import time
 from aiohttp import web
 
@@ -58,24 +57,49 @@ RADAR_HTML = r'''<!doctype html>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 html,body,#map{height:100%;margin:0;background:#050805;color:#d7ffdc;font:14px system-ui,sans-serif}
-#hud{position:absolute;z-index:1000;top:12px;left:12px;width:min(390px,calc(100% - 24px));background:rgba(3,12,5,.94);border:1px solid #3ac45b;border-radius:10px;box-shadow:0 0 24px #000;padding:12px;box-sizing:border-box}
-h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-size:11px;opacity:.7;margin-bottom:8px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{border:1px solid #315d3a;border-radius:999px;padding:3px 7px;background:#08140a}input{flex:1;min-width:130px;background:#071009;color:#eaffed;border:1px solid #315d3a;border-radius:7px;padding:7px}.status{margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}.list{margin-top:8px;max-height:210px;overflow:auto;border-top:1px solid #24442a}.contact{padding:7px 2px;border-bottom:1px solid #162d1b;cursor:pointer}.contact:hover{background:#0a190d}.cs{font-weight:700;color:#fff}.meta{font-size:11px;opacity:.72}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#071009;color:#eaffed}.leaflet-control-attribution{font-size:9px}
+#hud{position:absolute;z-index:1000;top:12px;left:12px;width:min(410px,calc(100% - 24px));background:rgba(3,12,5,.94);border:1px solid #3ac45b;border-radius:10px;box-shadow:0 0 24px #000;padding:12px;box-sizing:border-box}
+h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-size:11px;opacity:.72;margin-bottom:8px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{border:1px solid #315d3a;border-radius:999px;padding:3px 7px;background:#08140a}input{flex:1;min-width:130px;background:#071009;color:#eaffed;border:1px solid #315d3a;border-radius:7px;padding:7px}.status{margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}.list{margin-top:8px;max-height:210px;overflow:auto;border-top:1px solid #24442a}.contact{padding:7px 2px;border-bottom:1px solid #162d1b;cursor:pointer}.contact:hover{background:#0a190d}.cs{font-weight:700;color:#fff}.meta{font-size:11px;opacity:.72}.legend{margin-top:8px;border-top:1px solid #24442a;padding-top:7px;font-size:11px;line-height:1.6}.sw{display:inline-block;width:18px;height:3px;margin-right:6px;vertical-align:middle}.sw.land{background:#74ff90}.sw.coast{background:#d5ffe0}.sw.sea{height:8px;background:rgba(44,136,255,.45);border:1px solid #4fa3ff}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#071009;color:#eaffed}.leaflet-control-attribution{font-size:9px}.leaflet-control-layers{background:rgba(3,12,5,.92);color:#d7ffdc;border:1px solid #315d3a}
 </style>
 </head><body><div id="map"></div><div id="hud">
 <h1>RAF SENTRY — GLOBAL GEOFS RADAR</h1>
-<div class="sub">Experimental live operational picture. Displays every fresh contact currently delivered to SENTRY.</div>
+<div class="sub">Experimental live operational picture. Borders are independent overlays; territorial sea layer uses the global 12 NM Marine Regions dataset.</div>
 <div class="row"><span class="pill" id="count">0 contacts</span><span class="pill" id="state">starting</span><span class="pill" id="server">server ?</span></div>
 <div class="row" style="margin-top:8px"><input id="search" placeholder="Search callsign / force / aircraft"></div>
-<div class="status" id="diag"></div><div class="list" id="list"></div></div>
+<div class="status" id="diag"></div>
+<div class="legend"><div><span class="sw land"></span>land borders</div><div><span class="sw coast"></span>coastline</div><div><span class="sw sea"></span>territorial sea (12 NM)</div></div>
+<div class="list" id="list"></div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map=L.map('map',{worldCopyJump:true}).setView([20,0],2);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+const map=L.map('map',{worldCopyJump:true,preferCanvas:true}).setView([20,0],2);
+const base=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
+
+// Explicit sovereign boundary overlays so the radar does not depend on a basemap style.
+const borderPane=map.createPane('borderPane'); borderPane.style.zIndex=430; borderPane.style.pointerEvents='none';
+const seaPane=map.createPane('seaPane'); seaPane.style.zIndex=420; seaPane.style.pointerEvents='none';
+const radarPane=map.createPane('radarPane'); radarPane.style.zIndex=650;
+
+const landBorders=L.layerGroup().addTo(map);
+const coastlines=L.layerGroup().addTo(map);
+const territorialSea=L.tileLayer.wms('https://geo.vliz.be/geoserver/MarineRegions/wms',{
+  layers:'MarineRegions:eez_12nm',format:'image/png',transparent:true,version:'1.1.1',
+  opacity:0.48,pane:'seaPane',attribution:'Marine Regions / VLIZ — Territorial Seas (12 NM)'
+}).addTo(map);
+
+async function loadGeoJSON(url,target,style){
+ try{
+  const r=await fetch(url,{cache:'force-cache'}); if(!r.ok)throw new Error(`HTTP ${r.status}`);
+  const j=await r.json(); L.geoJSON(j,{pane:'borderPane',interactive:false,style}).addTo(target);
+ }catch(e){console.warn('Boundary overlay failed:',url,e)}
+}
+loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',landBorders,{color:'#65ff87',weight:1.25,opacity:.92});
+loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson',coastlines,{color:'#dcffe4',weight:.85,opacity:.78});
+L.control.layers({'OpenStreetMap':base},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea},{collapsed:true,position:'topright'}).addTo(map);
+
 const layer=L.layerGroup().addTo(map), markers=new Map(); let data=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function visible(c){const q=document.getElementById('search').value.trim().toUpperCase();return !q||[c.callsign,c.force,c.status,c.aircraft].join(' ').toUpperCase().includes(q)}
 function render(){layer.clearLayers();markers.clear();const list=document.getElementById('list');list.textContent='';let shown=0;
- for(const c of data){if(!visible(c))continue;shown++;const icon=L.divIcon({className:'',html:`<div style="transform:rotate(${Number(c.heading)||0}deg);font-size:20px;text-shadow:0 0 3px #000">▲</div>`,iconSize:[20,20],iconAnchor:[10,10]});const m=L.marker([c.lat,c.lon],{icon}).addTo(layer);markers.set(c.id,m);m.bindPopup(`<b>${esc(c.callsign)}</b><br>${esc(c.force)} — ${esc(c.status)}<br>AC ${esc(c.aircraft)} · ${Number(c.alt_ft).toLocaleString()} ft · HDG ${esc(c.heading)}°<br>${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}<br>age ${esc(c.age_s)} s`);
+ for(const c of data){if(!visible(c))continue;shown++;const icon=L.divIcon({className:'',html:`<div style="transform:rotate(${Number(c.heading)||0}deg);font-size:20px;text-shadow:0 0 3px #000;color:#ffef7a">▲</div>`,iconSize:[20,20],iconAnchor:[10,10]});const m=L.marker([c.lat,c.lon],{icon,pane:'radarPane'}).addTo(layer);markers.set(c.id,m);m.bindPopup(`<b>${esc(c.callsign)}</b><br>${esc(c.force)} — ${esc(c.status)}<br>AC ${esc(c.aircraft)} · ${Number(c.alt_ft).toLocaleString()} ft · HDG ${esc(c.heading)}°<br>${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}<br>age ${esc(c.age_s)} s`);
  const d=document.createElement('div');d.className='contact';const a=document.createElement('div');a.className='cs';a.textContent=c.callsign;const b=document.createElement('div');b.className='meta';b.textContent=`${c.force} · AC ${c.aircraft ?? '?'} · ${Number(c.alt_ft).toLocaleString()} ft · ${c.age_s}s`;d.append(a,b);d.onclick=()=>{map.setView([c.lat,c.lon],Math.max(map.getZoom(),6));m.openPopup()};list.appendChild(d)}
  document.getElementById('count').textContent=`${shown}/${data.length} contacts`}
 async function refresh(){try{const r=await fetch('/api/radar',{cache:'no-store'}),j=await r.json();data=j.contacts||[];const s=j.source_state||{};document.getElementById('state').textContent=s.state||'unknown';document.getElementById('server').textContent=`server ${s.server_user_count ?? '?'}`;document.getElementById('diag').textContent=`HTTP ${s.last_http_status ?? '?'} · polls ${s.poll_successes ?? 0} · myId ${s.my_id_assigned?'yes':'no'} · payload ${s.last_response_bytes ?? 0} B`;render()}catch(e){document.getElementById('state').textContent='radar API error'}}
