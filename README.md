@@ -1,33 +1,52 @@
-# RAF SENTRY v0.1 — Render-ready
+# RAF SENTRY — Render deployment
 
-Python Discord bot with deterministic responses, force classification, manual encounter records and an HTTP health endpoint. **No live GeoFS radar or moderation automation yet.**
+Python Discord bot with deterministic responses, moderation, intelligence records, an HTTP health endpoint, and an **experimental browserless GeoFS multiplayer probe**.
 
 ## Deploy to Render
 1. Create a **Web Service** connected to `PilotOfTheCars/RAF-SENTRY`.
 2. Choose **Docker** runtime and the **Free** instance if available.
-3. Set the environment secret `DISCORD_BOT_TOKEN` to a **newly reset token**. Never put it in GitHub or public chat.
-4. Optionally set `SENTRY_DB_PATH=/tmp/sentry.sqlite3` (ephemeral data, resets on redeploy/restart). For production history, migrate to an external persistent database.
-5. Set health check path to `/health`.
-6. Deploy; visit `https://<your-service>.onrender.com/health`. It reports whether Discord is connected.
-7. Optional: configure an external HTTP monitor. **Periodic pings are not a 24/7 guarantee** and may consume the entire free monthly allowance.
+3. Set `DISCORD_BOT_TOKEN` as a Render secret. Never put it in GitHub or public chat.
+4. Set health check path to `/health`.
+5. Deploy and check `/health` plus Render logs.
 
-Render supplies the `PORT` variable; the service listens on `0.0.0.0`. Root `/` and `/health` are public, read-only endpoints.
+Render supplies `PORT`; the service listens on `0.0.0.0`.
 
-## Local
-`python -m pip install -r requirements.txt`; set `DISCORD_BOT_TOKEN`; run `python bot.py`.
-Run tests: `python -m unittest discover -s tests -v`.
+## Discord systems
+Core: `/sentry_help`, `/sentry_status`, `/sentry_identify`, `/sentry_contact`, `/sentry_history`, `/sentry_scramble`.
+
+Moderation: `/sentry_warn`, `/sentry_timeout`, `/sentry_kick`, `/sentry_ban`, `/sentry_announce`, `/sentry_modhistory`.
+
+Intelligence: `/sentry_pilot`, `/sentry_profile_set`, `/sentry_event`, `/sentry_events`, `/sentry_note`, `/sentry_notes`, `/sentry_gmrp`.
+
+Radar: `/sentry_satellite`, `/sentry_radar`, `/sentry_track`.
+
+## Experimental headless GeoFS probe
+The probe is deliberately disabled by default. It does not launch Chromium, Cesium, WebGL, or a GeoFS tab. It sends a tiny multiplayer-style update payload to a deployment-configured URL and parses response objects containing fields such as `myId`, `userCount`, and `users`.
+
+Configure with:
+
+- `GEOFS_HEADLESS_ENABLED=true`
+- `GEOFS_MULTIPLAYER_URL=<current multiplayer update URL>`
+- `GEOFS_LAT`, `GEOFS_LON`, `GEOFS_ALT_M`
+- `GEOFS_POLL_SECONDS=0.5`
+
+The current prototype intentionally contains **no account/session credential handling** and no authentication bypass. If the current service requires an authenticated normal GeoFS session, add only an authorised integration after the authentication method has been validated.
+
+The response cache is RAM-conscious: contacts expire after 30 seconds and only minimal callsign/aircraft/position data are retained. Chat messages are not stored by the probe.
 
 ## Security and limitations
-- The Discord token is never committed. Reset any previously disclosed token.
-- No administrator permission is required. Only staff with Manage Server permission can manually log contacts or issue scramble messages.
-- No `@everyone` mentions are sent by v0.1, even if the bot has that permission.
-- Member and message-content intents default off; only enable them if needed and enabled in the Discord Developer Portal.
-- Render free service instances may sleep, restart, exhaust allowance, or change availability; HTTP monitoring does not guarantee continuous Discord Gateway connectivity.
-- SQLite on free Render instances is ephemeral. Data may disappear on restart or redeployment.
-- The GMRP Code remains authoritative; this bot does not validate combat. UTP hostile classification is RAF operational policy, not an engagement authorisation.
+- SQLite on Render Free is ephemeral and may disappear on restart or redeployment.
+- Member/message-content intents default off unless explicitly configured.
+- Automod is opt-in.
+- Headless GeoFS collection is experimental until a live response is observed on Render.
+- A received callsign is not authenticated identity proof.
+- SENTRY distinguishes manual/assessed intelligence from verified live observations.
+- The GMRP Code remains authoritative; SENTRY does not validate combat.
+- Render free hosting and external uptime checks do not guarantee continuous uptime.
 
+## Local
+`python -m pip install -r requirements.txt`
 
-## v0.2 staff moderation (lightweight)
-Commands: `/sentry_warn`, `/sentry_timeout`, `/sentry_kick`, `/sentry_ban`, `/sentry_announce`, `/sentry_modhistory`. Permissions are checked on the invoking user; kick/ban/announce require `confirm=true`. `@everyone` requires `everyone=true` and the staff member's Mention Everyone permission. The bot also needs the matching Discord permissions and role hierarchy. Optional `SENTRY_MOD_LOG_CHANNEL_ID` sends log messages to a channel in the same server. Audit records are stored in SQLite; on Render Free these records are **not durable** across instance replacement or redeployment. This version does not run automated message scanning and does not need privileged member/message content intents.
+Set `DISCORD_BOT_TOKEN`, then run `python bot.py`.
 
-After GitHub pushes, Render normally redeploys automatically if auto-deploy is enabled. Check `/health` and Render logs. Newly synced global Discord commands may take time to appear.
+Tests: `python -m unittest discover -s tests -v`.
