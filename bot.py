@@ -107,6 +107,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 
 @bot.event
 async def setup_hook():
+    await bot.load_extension("sentry.moderation")
     await bot.tree.sync()
 
 
