@@ -9,6 +9,7 @@ from discord.ext import commands
 from sentry.engine import respond
 from sentry.registry import classify_callsign
 from sentry.storage import Store
+from sentry.headless_probe import headless_probe
 
 logging.basicConfig(level=logging.INFO)
 TOKEN=os.getenv("DISCORD_BOT_TOKEN")
@@ -21,7 +22,15 @@ bot=commands.Bot(command_prefix="!sentry-",intents=intents,max_messages=100)
 store=Store(os.getenv("SENTRY_DB_PATH","./sentry.sqlite3"))
 
 async def health(request):
-    return web.json_response({"service":"RAF SENTRY","discord_connected":bot.is_ready(),"discord_modules":["core","moderation","intelligence","automod"],"automod":os.getenv("SENTRY_AUTOMOD","false").lower()=="true","live_geofs_radar":False})
+    geo=headless_probe.status()
+    return web.json_response({
+        "service":"RAF SENTRY",
+        "discord_connected":bot.is_ready(),
+        "discord_modules":["core","moderation","intelligence","automod","radar"],
+        "automod":os.getenv("SENTRY_AUTOMOD","false").lower()=="true",
+        "live_geofs_radar":geo["state"]=="connected",
+        "geofs_headless":geo,
+    })
 async def homepage(request): return web.Response(text="RAF SENTRY online. Status: /health\n",content_type="text/plain")
 async def run_web():
     app=web.Application(); app.router.add_get("/",homepage); app.router.add_get("/health",health)
@@ -32,7 +41,7 @@ async def on_ready(): logging.info("SENTRY connected as %s | guilds=%s",bot.user
 
 @bot.tree.command(name="sentry_help",description="Show RAF SENTRY systems")
 async def sentry_help(interaction:discord.Interaction):
-    await interaction.response.send_message("**RAF SENTRY — Surveillance, Engagement & Network Tracking and Reconnaissance System**\nCore: `/sentry_status` `/sentry_identify` `/sentry_contact` `/sentry_history` `/sentry_scramble`\nIntelligence: `/sentry_pilot` `/sentry_events` `/sentry_gmrp`\nStaff intelligence: `/sentry_profile_set` `/sentry_event` `/sentry_note` `/sentry_notes`\nModeration: `/sentry_warn` `/sentry_timeout` `/sentry_kick` `/sentry_ban` `/sentry_announce` `/sentry_modhistory`\nGeoFS live radar is not installed yet.",ephemeral=True)
+    await interaction.response.send_message("**RAF SENTRY — Surveillance, Engagement & Network Tracking and Reconnaissance System**\nCore: `/sentry_status` `/sentry_identify` `/sentry_contact` `/sentry_history` `/sentry_scramble`\nRadar: `/sentry_satellite` `/sentry_radar` `/sentry_track`\nIntelligence: `/sentry_pilot` `/sentry_events` `/sentry_gmrp`\nStaff intelligence: `/sentry_profile_set` `/sentry_event` `/sentry_note` `/sentry_notes`\nModeration: `/sentry_warn` `/sentry_timeout` `/sentry_kick` `/sentry_ban` `/sentry_announce` `/sentry_modhistory`\nGeoFS headless collection is experimental and disabled until configured.",ephemeral=True)
 
 @bot.tree.command(name="sentry_status",description="SENTRY system status")
 async def sentry_status(interaction:discord.Interaction): await interaction.response.send_message(respond("status"))
@@ -65,12 +74,15 @@ async def on_app_command_error(interaction,error):
 
 @bot.event
 async def setup_hook():
-    for extension in ("sentry.moderation","sentry.intelligence","sentry.automod"):
+    for extension in ("sentry.moderation","sentry.intelligence","sentry.automod","sentry.radar"):
         await bot.load_extension(extension)
     await bot.tree.sync()
 
 async def main():
     runner=await run_web()
+    await headless_probe.start()
     try: await bot.start(TOKEN)
-    finally: await runner.cleanup()
+    finally:
+        await headless_probe.stop()
+        await runner.cleanup()
 if __name__=="__main__": asyncio.run(main())
