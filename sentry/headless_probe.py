@@ -1,18 +1,26 @@
-"""RAM-light browserless GeoFS multiplayer client.
+"""RAM-light GeoFS traffic collector for RAF SENTRY.
 
-This mirrors only the normal multiplayer update fields needed to join with a
-legitimate GeoFS session and converts returned users into lightweight virtual
-radar contacts. Account/session values are read only from environment secrets
-and are never exposed by status endpoints.
+The local ``/update`` probe is retained for session diagnostics, but the radar's
+primary traffic source is GeoFS's much slower ``/map`` snapshot.  Live GeoFS
+research in 2026 shows ``/update`` is short-range/session-bound while ``/map``
+contains the broad/global multiplayer picture.  The map request does not need a
+browser renderer, Cesium, or aircraft models, so it is suitable for Render's
+small free instance.
+
+Account/session values are read only from environment secrets and are never
+returned by status endpoints.
 """
 import asyncio
 import json
 import os
 import time
+from urllib.parse import urlsplit, urlunsplit
+
 import aiohttp
 
 
 def _form_pairs(data):
+    """Encode nested values the same way jQuery-style form posts do."""
     out = []
 
     def walk(key, value):
@@ -34,10 +42,22 @@ def _form_pairs(data):
     return out
 
 
+def _derive_map_url(update_url):
+    """Turn e.g. https://mps.geo-fs.com/update?l=4 into .../map."""
+    try:
+        parsed = urlsplit(update_url)
+        if not parsed.scheme or not parsed.netloc:
+            return "https://mps.geo-fs.com/map"
+        return urlunsplit((parsed.scheme, parsed.netloc, "/map", "", ""))
+    except Exception:
+        return "https://mps.geo-fs.com/map"
+
+
 class HeadlessProbe:
     def __init__(self):
         self.enabled = os.getenv("GEOFS_HEADLESS_ENABLED", "false").lower() == "true"
         self.url = os.getenv("GEOFS_MULTIPLAYER_URL", "").strip()
+        self.map_url = os.getenv("GEOFS_MAP_URL", "").strip() or _derive_map_url(self.url)
         self.account_id = os.getenv("GEOFS_ACCOUNT_ID", "").strip()
         self.session_id = os.getenv("GEOFS_SESSION_ID", "").strip()
         self.lat = float(os.getenv("GEOFS_LAT", "0"))
@@ -45,19 +65,38 @@ class HeadlessProbe:
         self.alt_m = float(os.getenv("GEOFS_ALT_M", "0"))
         self.aircraft_id = int(os.getenv("GEOFS_AIRCRAFT_ID", "2"))
         self.interval = max(0.5, float(os.getenv("GEOFS_POLL_SECONDS", "0.5")))
+        # /map is a broad snapshot intended for a much slower cadence than the
+        # local /update stream.  Ten seconds matches observed GeoFS map behavior
+        # and keeps SENTRY polite/lightweight.
+        self.map_interval = max(5.0, float(os.getenv("GEOFS_MAP_SECONDS", "10")))
 
         self.state = "disabled"
         self.last_error = None
         self.contacts = {}
         self.server_user_count = None
+        self.local_user_count = None
+        self.map_user_count = None
         self.my_id = ""
         self.chat_message_id = 0
         self.server_time_offset_ms = 0.0
+
         self.poll_successes = 0
         self.last_http_status = None
         self.last_response_keys = []
         self.last_response_bytes = 0
         self.last_users_in_response = 0
+
+        self.map_state = "disabled"
+        self.map_poll_successes = 0
+        self.map_last_http_status = None
+        self.map_last_response_keys = []
+        self.map_last_response_bytes = 0
+        self.map_last_users_in_response = 0
+        self.map_last_error = None
+        self.map_last_success_monotonic = None
+
+        self.local_update_suspended = False
+        self._rejected_update_count = 0
         self.last_contact_update_monotonic = None
         self._task = None
         self._session = None
@@ -69,13 +108,11 @@ class HeadlessProbe:
     async def start(self):
         if not self.enabled:
             self.state = "disabled"
+            self.map_state = "disabled"
             return
         if not self.url:
             self.state = "awaiting_url"
-            return
-        # Do not hammer the multiplayer endpoint with an incomplete pseudo-client.
-        if not self.credentials_configured:
-            self.state = "awaiting_session_credentials"
+            self.map_state = "awaiting_url"
             return
         if not self._task or self._task.done():
             self._task = asyncio.create_task(self._run())
@@ -94,8 +131,8 @@ class HeadlessProbe:
         return time.time() * 1000 + self.server_time_offset_ms
 
     def payload(self):
-        # Matches the normal GeoFS multiplayer update shape: the session proves
-        # who the client is; id is assigned by the multiplayer server afterward.
+        # Normal GeoFS /update shape.  This path is now diagnostic/optional;
+        # broad radar traffic is obtained from /map below.
         return {
             "acid": self.account_id,
             "sid": self.session_id,
@@ -103,71 +140,155 @@ class HeadlessProbe:
             "ac": self.aircraft_id,
             "co": [self.lat, self.lon, self.alt_m, 0, 0, 0],
             "ve": [0, 0, 0, 0, 0, 0],
-            "st": {"gr": 1, "as": 0},
-            "ti": self.server_time_ms(),
+            "st": {"gr": True, "as": 0},
+            "ti": self.server_time_ms() if self.poll_successes else None,
             "m": "",
             "ci": self.chat_message_id,
         }
 
     async def _run(self):
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
-        self.state = "connecting"
+        self.state = "connecting" if self.credentials_configured else "map_only"
+        self.map_state = "connecting"
+        next_map_at = 0.0
+
         while True:
             try:
-                request_started = time.time() * 1000
-                async with self._session.post(self.url, data=_form_pairs(self.payload())) as response:
-                    text = await response.text()
-                    self.last_http_status = response.status
-                    self.last_response_bytes = len(text.encode("utf-8", errors="ignore"))
-                    if response.status >= 400:
-                        raise RuntimeError(f"HTTP {response.status}: {text[:80]}")
-                    data = json.loads(text)
-                request_finished = time.time() * 1000
+                # Do not keep hammering /update when GeoFS has already shown that
+                # it is not assigning this detached client.  The radar does not
+                # need /update anymore because /map is the global source.
+                if self.credentials_configured and not self.local_update_suspended:
+                    await self._poll_update()
 
-                if not isinstance(data, dict):
-                    raise RuntimeError("GeoFS response was not a JSON object")
+                now = time.monotonic()
+                if now >= next_map_at:
+                    await self._poll_map()
+                    delay = 30.0 if self.map_last_http_status == 429 else self.map_interval
+                    next_map_at = time.monotonic() + delay
 
-                self.last_response_keys = sorted(str(k)[:40] for k in data.keys())[:24]
-                server_time = data.get("serverTime")
-                if isinstance(server_time, (int, float)):
-                    midpoint = (request_started + request_finished) / 2
-                    self.server_time_offset_ms = float(server_time) - midpoint
-
-                self._consume(data)
-                self.poll_successes += 1
-
-                if self.my_id:
-                    self.state = "connected"
-                elif any(k in data for k in ("myId", "users", "userCount", "serverTime")):
-                    self.state = "session_rejected_or_unassigned"
-                else:
-                    self.state = "protocol_mismatch"
-                self.last_error = None
+                self._expire_contacts()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.state = "degraded"
+                # Keep the collector alive even if one source misbehaves.
                 self.last_error = f"{type(exc).__name__}: {exc}"[:160]
+
             await asyncio.sleep(self.interval)
 
-    def _consume(self, data):
-        assigned = data.get("myId")
-        if assigned not in (None, ""):
-            self.my_id = str(assigned)
+    async def _poll_update(self):
+        try:
+            request_started = time.time() * 1000
+            async with self._session.post(self.url, data=_form_pairs(self.payload())) as response:
+                text = await response.text()
+                self.last_http_status = response.status
+                self.last_response_bytes = len(text.encode("utf-8", errors="ignore"))
+                if response.status >= 400:
+                    raise RuntimeError(f"HTTP {response.status}: {text[:80]}")
+                data = json.loads(text)
+            request_finished = time.time() * 1000
 
-        if isinstance(data.get("userCount"), int):
-            self.server_user_count = data["userCount"]
-        if isinstance(data.get("lastMsgId"), int):
-            self.chat_message_id = data["lastMsgId"]
+            if not isinstance(data, dict):
+                raise RuntimeError("GeoFS /update response was not a JSON object")
 
-        now = time.monotonic()
+            self.last_response_keys = sorted(str(k)[:40] for k in data.keys())[:24]
+            server_time = data.get("serverTime")
+            if isinstance(server_time, (int, float)):
+                midpoint = (request_started + request_finished) / 2
+                self.server_time_offset_ms = float(server_time) - midpoint
+
+            self._consume(data, source="update")
+            self.poll_successes += 1
+            self.last_error = None
+
+            if self.my_id:
+                self._rejected_update_count = 0
+                self.state = "connected"
+            elif any(k in data for k in ("myId", "users", "userCount", "serverTime")):
+                self._rejected_update_count += 1
+                self.state = "session_rejected_or_unassigned"
+                if self._rejected_update_count >= 3:
+                    self.local_update_suspended = True
+                    self.state = "global_map_mode"
+            else:
+                self.state = "protocol_mismatch"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.state = "degraded"
+            self.last_error = f"{type(exc).__name__}: {exc}"[:160]
+
+    async def _poll_map(self):
+        """Fetch GeoFS's broad/global multiplayer snapshot.
+
+        A 2026 live GeoFS ATC implementation successfully uses GET /map without
+        credentials.  This is intentionally slow-polled and read-only.
+        """
+        try:
+            async with self._session.get(
+                self.map_url,
+                headers={"Accept": "application/json"},
+            ) as response:
+                text = await response.text()
+                self.map_last_http_status = response.status
+                self.map_last_response_bytes = len(text.encode("utf-8", errors="ignore"))
+                if response.status >= 400:
+                    raise RuntimeError(f"HTTP {response.status}: {text[:80]}")
+                data = json.loads(text)
+
+            if not isinstance(data, dict):
+                raise RuntimeError("GeoFS /map response was not a JSON object")
+
+            self.map_last_response_keys = sorted(str(k)[:40] for k in data.keys())[:24]
+            self._consume(data, source="map")
+            self.map_poll_successes += 1
+            self.map_last_success_monotonic = time.monotonic()
+            self.map_last_error = None
+            self.map_state = "connected"
+
+            # A healthy global map is sufficient for radar even when the
+            # detached /update session cannot obtain myId.
+            if not self.my_id:
+                self.state = "global_map_connected"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.map_state = "degraded"
+            self.map_last_error = f"{type(exc).__name__}: {exc}"[:160]
+
+    def _consume(self, data, source):
+        if source == "update":
+            assigned = data.get("myId")
+            if assigned not in (None, ""):
+                self.my_id = str(assigned)
+
+            if isinstance(data.get("userCount"), int):
+                self.local_user_count = data["userCount"]
+            if isinstance(data.get("lastMsgId"), int):
+                self.chat_message_id = data["lastMsgId"]
+        elif source == "map" and isinstance(data.get("userCount"), int):
+            self.map_user_count = data["userCount"]
+
         users = data.get("users", [])
         if isinstance(users, dict):
             users = list(users.values())
         if not isinstance(users, list):
             users = []
-        self.last_users_in_response = len(users)
 
+        if source == "map":
+            self.map_last_users_in_response = len(users)
+            self.server_user_count = self.map_user_count
+            # Legacy fields are mirrored so the existing radar HUD immediately
+            # displays useful global-feed diagnostics without a frontend change.
+            self.last_http_status = self.map_last_http_status
+            self.last_response_keys = self.map_last_response_keys
+            self.last_response_bytes = self.map_last_response_bytes
+            self.last_users_in_response = len(users)
+        else:
+            if self.map_poll_successes == 0:
+                self.server_user_count = self.local_user_count
+                self.last_users_in_response = len(users)
+
+        now = time.monotonic()
         updated = 0
         for user in users:
             if not isinstance(user, dict) or not isinstance(user.get("co"), list):
@@ -179,8 +300,6 @@ class HeadlessProbe:
             if len(co) < 3:
                 continue
 
-            # This is the "virtual plane" used by the radar. No GeoFS/Cesium
-            # model is required: one compact Python object represents one target.
             self.contacts[uid] = {
                 "id": uid,
                 "account_id": user.get("acid"),
@@ -190,6 +309,7 @@ class HeadlessProbe:
                 "ve": (user.get("ve") or [])[:6] if isinstance(user.get("ve"), list) else [],
                 "st": user.get("st") if isinstance(user.get("st"), dict) else {},
                 "packet_time": user.get("ti"),
+                "source": source,
                 "seen": now,
             }
             updated += 1
@@ -197,9 +317,14 @@ class HeadlessProbe:
         if updated:
             self.last_contact_update_monotonic = now
 
-        # GeoFS ordinary-user lifetime is short; keeping a 30 s local expiry is
-        # deliberately conservative and prevents stale aircraft staying forever.
-        for uid in [k for k, v in self.contacts.items() if now - v["seen"] > 30]:
+        self._expire_contacts(now)
+
+    def _expire_contacts(self, now=None):
+        now = time.monotonic() if now is None else now
+        # /map normally refreshes much slower than /update, so allow several map
+        # cycles before declaring an aircraft stale.
+        lifetime = max(30.0, self.map_interval * 3.0)
+        for uid in [k for k, v in self.contacts.items() if now - v["seen"] > lifetime]:
             self.contacts.pop(uid, None)
 
     def status(self):
@@ -208,14 +333,23 @@ class HeadlessProbe:
             "state": self.state,
             "credentials_configured": self.credentials_configured,
             "contacts": len(self.contacts),
-            "server_user_count": self.server_user_count,
+            "server_user_count": self.map_user_count if self.map_user_count is not None else self.local_user_count,
             "my_id_assigned": bool(self.my_id),
+            "local_update_suspended": self.local_update_suspended,
             "poll_successes": self.poll_successes,
             "last_http_status": self.last_http_status,
             "last_response_keys": self.last_response_keys,
             "last_response_bytes": self.last_response_bytes,
             "last_users_in_response": self.last_users_in_response,
             "last_error": self.last_error,
+            "map_state": self.map_state,
+            "map_poll_successes": self.map_poll_successes,
+            "map_last_http_status": self.map_last_http_status,
+            "map_last_response_keys": self.map_last_response_keys,
+            "map_last_response_bytes": self.map_last_response_bytes,
+            "map_last_users_in_response": self.map_last_users_in_response,
+            "map_user_count": self.map_user_count,
+            "map_last_error": self.map_last_error,
         }
 
 
