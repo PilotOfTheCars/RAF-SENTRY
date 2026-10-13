@@ -1,32 +1,27 @@
-# RAF SENTRY v0.1
+# RAF SENTRY v0.1 — Render-ready
 
-A deterministic, personality-driven Discord bot for GeoFS Military Roleplay. No AI API needed. **This release has no live GeoFS telemetry or radar.** Manual encounter records must never be presented as verified observations.
+Python Discord bot with deterministic responses, force classification, manual encounter records and an HTTP health endpoint. **No live GeoFS radar or moderation automation yet.**
 
-## Features
-- `/sentry_help`, `/sentry_status`, `/sentry_identify`
-- `/sentry_contact`, `/sentry_history`, `/sentry_scramble`
-- 12 force tags + `[U]` / `[UTP]` classification
-- Configurable response templates (`data/responses.json`)
-- Per-server SQLite encounter counts
-- Permission checks on manual reporting and scramble commands
+## Deploy to Render
+1. Create a **Web Service** connected to `PilotOfTheCars/RAF-SENTRY`.
+2. Choose **Docker** runtime and the **Free** instance if available.
+3. Set the environment secret `DISCORD_BOT_TOKEN` to a **newly reset token**. Never put it in GitHub or public chat.
+4. Optionally set `SENTRY_DB_PATH=/tmp/sentry.sqlite3` (ephemeral data, resets on redeploy/restart). For production history, migrate to an external persistent database.
+5. Set health check path to `/health`.
+6. Deploy; visit `https://<your-service>.onrender.com/health`. It reports whether Discord is connected.
+7. Optional: configure an external HTTP monitor. **Periodic pings are not a 24/7 guarantee** and may consume the entire free monthly allowance.
 
-## Local start
-1. Install Python 3.12+.
-2. `python -m pip install -r requirements.txt`
-3. Set `DISCORD_BOT_TOKEN` in your shell or cloud host secret manager. **Never commit it.**
-4. `python bot.py`
-5. Invite the bot with `bot` and `applications.commands` scopes. It needs Send Messages and View Channels. Slash commands do not need privileged Message Content Intent.
+Render supplies the `PORT` variable; the service listens on `0.0.0.0`. Root `/` and `/health` are public, read-only endpoints.
 
-## Deploy
-Build with the included Dockerfile on a host supporting a **persistent background process**. Set `DISCORD_BOT_TOKEN` as a secret and mount persistent storage for SQLite; set `SENTRY_DB_PATH=/data/sentry.sqlite3`. Without a persistent volume, encounter history disappears on redeploy. This image has no web server; do not deploy it as a request/response-only serverless function. GitHub Actions is not a 24/7 bot host.
+## Local
+`python -m pip install -r requirements.txt`; set `DISCORD_BOT_TOKEN`; run `python bot.py`.
+Run tests: `python -m unittest discover -s tests -v`.
 
-## Safety and accuracy
-The GMRP Code is the normative reference; this bot does not enforce or validate RP combat. `[U]`/`[UTP]` are treated as hostile under RAF operational policy; this is distinct from legal conclusions. Force tags are user claims, not authenticated identities. The response engine never claims to observe live events. Do not store Discord tokens or private session credentials in source control.
-
-## Tests
-`python -m unittest discover -s tests -v`
-
-## Next releases
-v0.2: GMRP rules data, persistent structured events, permissions/roles, and more templates.
-v0.3: verified GeoFS 3.9 read-only collector and chat interpretation.
-v0.4: SENTRY SATELLITE browser, hub, web radar, and audited alert pipeline.
+## Security and limitations
+- The Discord token is never committed. Reset any previously disclosed token.
+- No administrator permission is required. Only staff with Manage Server permission can manually log contacts or issue scramble messages.
+- No `@everyone` mentions are sent by v0.1, even if the bot has that permission.
+- Member and message-content intents default off; only enable them if needed and enabled in the Discord Developer Portal.
+- Render free service instances may sleep, restart, exhaust allowance, or change availability; HTTP monitoring does not guarantee continuous Discord Gateway connectivity.
+- SQLite on free Render instances is ephemeral. Data may disappear on restart or redeployment.
+- The GMRP Code remains authoritative; this bot does not validate combat. UTP hostile classification is RAF operational policy, not an engagement authorisation.
