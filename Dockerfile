@@ -6,4 +6,5 @@ COPY bot.py ./
 COPY sentry ./sentry
 COPY data ./data
 ENV PYTHONUNBUFFERED=1
+EXPOSE 10000
 CMD ["python", "bot.py"]
