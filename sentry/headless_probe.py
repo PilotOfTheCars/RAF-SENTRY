@@ -10,6 +10,26 @@ import time
 import aiohttp
 
 
+def _form_pairs(data):
+    out = []
+    def walk(key, value):
+        if isinstance(value, dict):
+            for sub_key, sub_value in value.items():
+                walk(f"{key}[{sub_key}]", sub_value)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(f"{key}[]", item)
+        elif isinstance(value, bool):
+            out.append((key, "true" if value else "false"))
+        elif value is None:
+            out.append((key, ""))
+        else:
+            out.append((key, str(value)))
+    for key, value in data.items():
+        walk(key, value)
+    return out
+
+
 class HeadlessProbe:
     def __init__(self):
         self.enabled = os.getenv("GEOFS_HEADLESS_ENABLED", "false").lower() == "true"
@@ -63,10 +83,10 @@ class HeadlessProbe:
         self.state = "connecting"
         while True:
             try:
-                async with self._session.post(self.url, json=self.payload()) as response:
+                async with self._session.post(self.url, data=_form_pairs(self.payload())) as response:
                     text = await response.text()
                     if response.status >= 400:
-                        raise RuntimeError(f"HTTP {response.status}")
+                        raise RuntimeError(f"HTTP {response.status}: {text[:80]}")
                     data = json.loads(text)
                 self._consume(data)
                 self.state = "connected"
