@@ -1,44 +1,96 @@
-"""Tiny browser-rendered world map for contacts already present in SENTRY memory."""
+"""Browser-rendered global GeoFS radar for RAF SENTRY."""
+import math
 import time
+
 from aiohttp import web
 
 from sentry.headless_probe import headless_probe
 from sentry.registry import classify_callsign
 
 
+def _finite_number(value, default=None):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _category(classification):
+    tag = str(classification.get("tag") or "").upper()
+    status = classification.get("status")
+    if tag == "UK":
+        return "RAF"
+    if status == "HOSTILE_BY_RAF_POLICY":
+        return "HOSTILE"
+    if status == "DIPLOMACY_UNDETERMINED":
+        return "RECOGNISED"
+    return "UNKNOWN"
+
+
 def radar_payload():
     now = time.monotonic()
     contacts = []
+    counts = {"RAF": 0, "HOSTILE": 0, "RECOGNISED": 0, "UNKNOWN": 0}
+
     for item in headless_probe.contacts.values():
         co = item.get("co") or []
         if len(co) < 3:
             continue
-        try:
-            lat, lon, alt = float(co[0]), float(co[1]), float(co[2])
-        except (TypeError, ValueError):
+
+        lat = _finite_number(co[0])
+        lon = _finite_number(co[1])
+        alt = _finite_number(co[2])
+        if lat is None or lon is None or alt is None:
             continue
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             continue
-        callsign = str(item.get("callsign") or "UNKNOWN")[:64]
+
+        heading = _finite_number(co[3], 0.0) if len(co) > 3 else 0.0
+        callsign = " ".join(str(item.get("callsign") or "UNKNOWN").split())[:64] or "UNKNOWN"
         classification = classify_callsign(callsign)
+        category = _category(classification)
+        counts[category] += 1
+
+        state = item.get("st") if isinstance(item.get("st"), dict) else {}
+        speed = _finite_number(state.get("as"))
+        if speed is not None and not (0 <= speed <= 5000):
+            speed = None
+
+        gear_raw = state.get("gr")
+        gear = None
+        if isinstance(gear_raw, bool):
+            gear = "DOWN" if gear_raw else "UP"
+        elif isinstance(gear_raw, (int, float)):
+            gear = "DOWN" if gear_raw >= 0.5 else "UP"
+
         contacts.append({
             "id": str(item.get("id") or "")[:64],
             "callsign": callsign,
             "aircraft": item.get("aircraft"),
-            "lat": lat,
-            "lon": lon,
-            "alt_m": alt,
+            "lat": round(lat, 6),
+            "lon": round(lon, 6),
+            "alt_m": round(alt, 1),
             "alt_ft": round(alt * 3.28084),
-            "heading": round(float(co[3]) % 360, 1) if len(co) > 3 else 0,
+            "heading": round(heading % 360, 1),
+            "speed_kt": round(speed) if speed is not None else None,
+            "gear": gear,
+            "tag": classification.get("tag") or "",
             "status": classification.get("status") or "UNKNOWN",
             "force": classification.get("name") or "Unknown",
+            "category": category,
             "age_s": round(max(0.0, now - float(item.get("seen", now))), 1),
+            "source": item.get("source") or "unknown",
         })
-    contacts.sort(key=lambda c: (c["callsign"].upper(), c["id"]))
+
+    priority = {"HOSTILE": 0, "RAF": 1, "RECOGNISED": 2, "UNKNOWN": 3}
+    contacts.sort(key=lambda c: (priority.get(c["category"], 9), c["callsign"].upper(), c["id"]))
+
     return {
         "service": "RAF SENTRY GLOBAL RADAR",
         "experimental": True,
         "source_state": headless_probe.status(),
+        "counts": counts,
         "contacts": contacts,
     }
 
@@ -52,110 +104,76 @@ async def radar_api(request):
 RADAR_HTML = r'''<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#020704">
 <title>RAF SENTRY Global Radar</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-html,body,#map{height:100%;margin:0;background:#050805;color:#d7ffdc;font:14px system-ui,sans-serif}
-#hud{position:absolute;z-index:1000;top:12px;left:12px;width:min(410px,calc(100% - 24px));background:rgba(3,12,5,.94);border:1px solid #3ac45b;border-radius:10px;box-shadow:0 0 24px #000;padding:12px;box-sizing:border-box}
-h1{font-size:17px;margin:0 0 4px;color:#7cff96;letter-spacing:.06em}.sub{font-size:11px;opacity:.72;margin-bottom:8px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pill{border:1px solid #315d3a;border-radius:999px;padding:3px 7px;background:#08140a}input{flex:1;min-width:130px;background:#071009;color:#eaffed;border:1px solid #315d3a;border-radius:7px;padding:7px}.status{margin-top:8px;font-family:ui-monospace,monospace;font-size:12px}.list{margin-top:8px;max-height:210px;overflow:auto;border-top:1px solid #24442a}.contact{padding:7px 2px;border-bottom:1px solid #162d1b;cursor:pointer}.contact:hover{background:#0a190d}.cs{font-weight:700;color:#fff}.meta{font-size:11px;opacity:.72}.legend{margin-top:8px;border-top:1px solid #24442a;padding-top:7px;font-size:11px;line-height:1.6}.sw{display:inline-block;width:18px;height:3px;margin-right:6px;vertical-align:middle}.sw.land{background:#74ff90}.sw.coast{background:#d5ffe0}.sw.sea{height:8px;background:rgba(44,136,255,.45);border:1px solid #4fa3ff}.icao-label{background:rgba(2,12,6,.88);border:1px solid #63f59a;border-radius:4px;color:#b6ffd0;font:bold 11px ui-monospace,monospace;padding:2px 4px;white-space:nowrap;box-shadow:0 1px 4px #000}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#071009;color:#eaffed}.leaflet-control-attribution{font-size:9px}.leaflet-control-layers{background:rgba(3,12,5,.92);color:#d7ffdc;border:1px solid #315d3a}
+:root{--bg:#030a05;--panel:rgba(2,11,5,.94);--line:#245f34;--green:#65ff88;--muted:#9fb9a5;--raf:#61c8ff;--hostile:#ff5757;--recognised:#ffd76a;--unknown:#d8e6d8}
+*{box-sizing:border-box}html,body,#map{height:100%;margin:0;background:#020603;color:#dfffe6;font:14px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}body{overflow:hidden}
+#hud{position:absolute;z-index:1000;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));width:min(440px,calc(100% - 24px));max-height:calc(100vh - 24px);display:flex;flex-direction:column;background:var(--panel);border:1px solid #39bd58;border-radius:12px;box-shadow:0 10px 34px #000;padding:12px;backdrop-filter:blur(8px)}
+.head{display:flex;align-items:flex-start;gap:8px}.titlewrap{min-width:0;flex:1}h1{font-size:17px;margin:0;color:#7cff96;letter-spacing:.06em;line-height:1.25}.sub{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.35}.hudbtn{border:1px solid #315d3a;background:#07110a;color:#dfffe6;border-radius:8px;padding:6px 9px;font-weight:700;cursor:pointer}.hudbtn:active{transform:translateY(1px)}
+#hud.collapsed{width:auto;max-width:calc(100% - 24px)}#hud.collapsed .hide-collapsed{display:none}#hud.collapsed h1{font-size:14px;white-space:nowrap}#hud.collapsed .titlewrap{overflow:hidden}
+.row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.metrics{margin-top:9px}.pill{border:1px solid #315d3a;border-radius:999px;padding:4px 8px;background:#08140a;font-size:12px;white-space:nowrap}.pill.live{border-color:#36c35a;color:#aaffb9}.pill.warn{border-color:#9a7926;color:#ffe292}.pill.bad{border-color:#963838;color:#ffaaaa}
+.toolbar{display:grid;grid-template-columns:1fr auto auto;gap:7px;margin-top:9px}input{min-width:0;background:#071009;color:#eaffed;border:1px solid #315d3a;border-radius:8px;padding:8px 9px;outline:none}input:focus{border-color:#64d77e}.smallbtn{border:1px solid #315d3a;background:#071009;color:#dfffe6;border-radius:8px;padding:7px 9px;cursor:pointer}
+.filters{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.filter{border:1px solid #294c32;background:#071009;color:#bed0c2;border-radius:7px;padding:5px 7px;font-size:11px;cursor:pointer}.filter.active{color:#fff;border-color:#67d77f;background:#102616}.filter[data-f="RAF"].active{border-color:var(--raf);color:var(--raf)}.filter[data-f="HOSTILE"].active{border-color:var(--hostile);color:var(--hostile)}.filter[data-f="RECOGNISED"].active{border-color:var(--recognised);color:var(--recognised)}
+.status{margin-top:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.45;color:#bcd3c1}.legend{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;padding-top:7px;border-top:1px solid #24442a;font-size:10px;color:#afc8b4}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}.dot.raf{background:var(--raf)}.dot.hostile{background:var(--hostile)}.dot.recognised{background:var(--recognised)}.dot.unknown{background:var(--unknown)}
+.list{margin-top:8px;overflow:auto;border-top:1px solid #24442a;min-height:0;max-height:min(38vh,360px);overscroll-behavior:contain}.contact{padding:7px 4px;border-bottom:1px solid #142d19;cursor:pointer}.contact:hover,.contact:active{background:#0b1b0f}.csrow{display:flex;align-items:center;gap:7px;min-width:0}.sig{width:7px;height:7px;border-radius:50%;flex:none}.cs{font-weight:750;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.age{font:10px ui-monospace,monospace;color:#8daa94;flex:none}.meta{font-size:11px;color:#9fb9a5;margin:2px 0 0 14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.more{padding:7px 4px;color:#8daa94;font-size:11px;text-align:center}
+.track-arrow{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:18px solid var(--unknown);filter:drop-shadow(0 0 2px #000) drop-shadow(0 0 2px #000);transform-origin:50% 55%}.track-arrow.raf{border-bottom-color:var(--raf)}.track-arrow.hostile{border-bottom-color:var(--hostile)}.track-arrow.recognised{border-bottom-color:var(--recognised)}.track-arrow.unknown{border-bottom-color:var(--unknown)}.track-arrow.stale{opacity:.38}
+.icao-label{background:rgba(2,12,6,.88);border:1px solid #63f59a;border-radius:4px;color:#b6ffd0;font:bold 11px ui-monospace,monospace;padding:2px 4px;white-space:nowrap;box-shadow:0 1px 4px #000}.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:#071009;color:#eaffed}.leaflet-popup-content{margin:10px 12px;line-height:1.5}.leaflet-control-attribution{font-size:9px}.leaflet-control-layers{background:rgba(3,12,5,.94);color:#d7ffdc;border:1px solid #315d3a}.leaflet-bar a{background:#071009;color:#dfffe6;border-color:#315d3a}.leaflet-bar a:hover{background:#102616;color:#fff}
+@media(max-width:600px){#hud{top:8px;left:8px;width:calc(100% - 16px);max-height:62vh;padding:10px}.sub{display:none}.list{max-height:24vh}.toolbar{grid-template-columns:1fr auto}.toolbar .fit{display:none}h1{font-size:15px}}
 </style>
 </head><body><div id="map"></div><div id="hud">
-<h1>RAF SENTRY — GLOBAL GEOFS RADAR</h1>
-<div class="sub">Experimental radar. Satellite imagery and territorial boundaries are separate layers; aircraft appear after a valid GeoFS multiplayer session returns users.</div>
-<div class="row"><span class="pill" id="count">0 contacts</span><span class="pill" id="state">starting</span><span class="pill" id="server">server ?</span></div>
-<div class="row" style="margin-top:8px"><input id="search" placeholder="Search callsign / force / aircraft"></div>
-<div class="status" id="diag"></div>
-<div class="legend"><div><span class="sw land"></span>land borders</div><div><span class="sw coast"></span>coastline</div><div><span class="sw sea"></span>territorial sea (12 NM)</div></div>
-<div class="list" id="list"></div></div>
+<div class="head"><div class="titlewrap"><h1>RAF SENTRY — GLOBAL GEOFS RADAR</h1><div class="sub hide-collapsed">Worldwide GeoFS multiplayer picture from the broad <b>/map</b> snapshot. Classification is based on claimed callsign tags, not identity verification.</div></div><button id="collapse" class="hudbtn" title="Collapse panel">−</button></div>
+<div class="hide-collapsed">
+<div class="row metrics"><span class="pill" id="tracks">0 tracks</span><span class="pill live" id="feed">GLOBAL /map</span><span class="pill" id="snapshot">snapshot ?</span><span class="pill" id="fresh">age ?</span></div>
+<div class="toolbar"><input id="search" autocomplete="off" placeholder="Search callsign / force / aircraft"><button class="smallbtn fit" id="fit">Fit</button><button class="smallbtn" id="clear">Clear</button></div>
+<div class="filters"><button class="filter active" data-f="ALL">ALL <span id="n-all">0</span></button><button class="filter" data-f="RAF">RAF <span id="n-raf">0</span></button><button class="filter" data-f="HOSTILE">HOSTILE <span id="n-hostile">0</span></button><button class="filter" data-f="RECOGNISED">FORCES <span id="n-recognised">0</span></button><button class="filter" data-f="UNKNOWN">UNKNOWN <span id="n-unknown">0</span></button></div>
+<div class="status" id="diag">waiting for global feed…</div>
+<div class="legend"><span><i class="dot raf"></i>RAF</span><span><i class="dot hostile"></i>hostile by RAF policy</span><span><i class="dot recognised"></i>registered force</span><span><i class="dot unknown"></i>unrecognised</span></div>
+<div class="list" id="list"></div></div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map=L.map('map',{worldCopyJump:true,preferCanvas:true}).setView([20,0],2);
+const map=L.map('map',{worldCopyJump:true,preferCanvas:true,zoomControl:true}).setView([24,18],2);
 const street=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap contributors'});
+const tactical=L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'});
 const satellite=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri, Maxar, Earthstar Geographics and the GIS User Community'}).addTo(map);
 
-const borderPane=map.createPane('borderPane'); borderPane.style.zIndex=430; borderPane.style.pointerEvents='none';
-const seaPane=map.createPane('seaPane'); seaPane.style.zIndex=420; seaPane.style.pointerEvents='none';
-const radarPane=map.createPane('radarPane'); radarPane.style.zIndex=650;
+const borderPane=map.createPane('borderPane');borderPane.style.zIndex=430;borderPane.style.pointerEvents='none';
+const seaPane=map.createPane('seaPane');seaPane.style.zIndex=420;seaPane.style.pointerEvents='none';
+const radarPane=map.createPane('radarPane');radarPane.style.zIndex=650;
+const landBorders=L.layerGroup().addTo(map),coastlines=L.layerGroup().addTo(map),airportLayer=L.layerGroup();
+const territorialSea=L.tileLayer.wms('https://geo.vliz.be/geoserver/MarineRegions/wms',{layers:'MarineRegions:eez_12nm',format:'image/png',transparent:true,version:'1.1.1',opacity:.4,pane:'seaPane',attribution:'Marine Regions / VLIZ — Territorial Seas (12 NM)'});
 
-const landBorders=L.layerGroup().addTo(map);
-const coastlines=L.layerGroup().addTo(map);
-const airportLayer=L.layerGroup().addTo(map);
-const territorialSea=L.tileLayer.wms('https://geo.vliz.be/geoserver/MarineRegions/wms',{
-  layers:'MarineRegions:eez_12nm',format:'image/png',transparent:true,version:'1.1.1',
-  opacity:0.48,pane:'seaPane',attribution:'Marine Regions / VLIZ — Territorial Seas (12 NM)'
-}).addTo(map);
-
-async function loadGeoJSON(url,target,style){
- try{
-  const r=await fetch(url,{cache:'force-cache'}); if(!r.ok)throw new Error(`HTTP ${r.status}`);
-  const j=await r.json(); L.geoJSON(j,{pane:'borderPane',interactive:false,style}).addTo(target);
- }catch(e){console.warn('Boundary overlay failed:',url,e)}
-}
-loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',landBorders,{color:'#65ff87',weight:1.25,opacity:.92});
-loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson',coastlines,{color:'#dcffe4',weight:.85,opacity:.78});
-L.control.layers({'Satellite imagery':satellite,'OpenStreetMap':street},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea,'Airport ICAO labels':airportLayer},{collapsed:true,position:'topright'}).addTo(map);
+async function loadGeoJSON(url,target,style){try{const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw Error(`HTTP ${r.status}`);L.geoJSON(await r.json(),{pane:'borderPane',interactive:false,style}).addTo(target)}catch(e){console.warn('Boundary overlay failed:',e)}}
+loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',landBorders,{color:'#56e676',weight:1.05,opacity:.78});
+loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson',coastlines,{color:'#d7f7df',weight:.7,opacity:.58});
+L.control.layers({'Satellite':satellite,'Tactical dark':tactical,'OpenStreetMap':street},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea,'Airport ICAO labels':airportLayer},{collapsed:true,position:'topright'}).addTo(map);
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cssCat=c=>({RAF:'raf',HOSTILE:'hostile',RECOGNISED:'recognised',UNKNOWN:'unknown'}[c]||'unknown');
+const fmtAlt=n=>Number.isFinite(Number(n))?Number(n).toLocaleString()+' ft':'? ft';
+const fmtSpeed=n=>n==null?'':' · '+Number(n).toLocaleString()+' kt';
 
-// Airport labels: load only once when the user zooms in. OurAirports publishes
-// the data to the public domain. Filtering/rendering stays in the browser.
-let airports=null, airportLoading=false, airportError=false;
-function csvRows(csv){
- const rows=[];let row=[],field='',quoted=false;
- for(let i=0;i<csv.length;i++){const ch=csv[i];
-  if(ch==='"'){if(quoted&&csv[i+1]==='"'){field+='"';i++}else quoted=!quoted}
-  else if(ch===','&&!quoted){row.push(field);field=''}
-  else if((ch==='\n'||ch==='\r')&&!quoted){if(ch==='\r'&&csv[i+1]==='\n')i++;row.push(field);if(row.length>1)rows.push(row);row=[];field=''}
-  else field+=ch;
- }
- if(field||row.length){row.push(field);rows.push(row)}return rows;
-}
-async function loadAirports(){
- if(airports||airportLoading||airportError)return;
- airportLoading=true;
- try{
-  const response=await fetch('https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/airports.csv',{cache:'force-cache'});
-  if(!response.ok)throw Error('Airport dataset HTTP '+response.status);
-  const rows=csvRows(await response.text()),header=rows.shift();
-  const ix=name=>header.indexOf(name);
-  const ident=ix('ident'), gps=ix('gps_code'), type=ix('type'), lat=ix('latitude_deg'), lon=ix('longitude_deg'), name=ix('name'), iata=ix('iata_code');
-  if([ident,type,lat,lon,name].some(n=>n<0))throw Error('Airport dataset schema changed');
-  airports=[];
-  for(const row of rows){
-   const t=row[type],code=((gps>=0?row[gps]:'')||row[ident]||'').trim().toUpperCase();
-   const la=Number(row[lat]),lo=Number(row[lon]);
-   if(!['large_airport','medium_airport','small_airport'].includes(t)||!/^[A-Z]{4}$/.test(code)||!Number.isFinite(la)||!Number.isFinite(lo))continue;
-   airports.push({lat:la,lon:lo,code,type:t,name:row[name],iata:iata>=0?row[iata]:''});
-  }
-  renderAirports();
- }catch(e){airportError=true;console.warn('Airport labels unavailable:',e)}
- finally{airportLoading=false}
-}
-function renderAirports(){
- airportLayer.clearLayers();if(!map.hasLayer(airportLayer))return;
- const z=map.getZoom();if(z<6||!airports)return;
- const bounds=map.getBounds().pad(.1),max=z<9?200:z<12?450:850;
- let shown=0;
- for(const a of airports){
-  if(z<9&&a.type!=='large_airport')continue;
-  if(z<12&&a.type==='small_airport')continue;
-  if(!bounds.contains([a.lat,a.lon]))continue;
-  const marker=L.marker([a.lat,a.lon],{icon:L.divIcon({className:'',html:'<span class="icao-label">'+a.code+'</span>',iconSize:[48,18],iconAnchor:[24,9]}),interactive:true});
-  marker.bindPopup('<b>'+esc(a.code)+'</b> — '+esc(a.name)+'<br>IATA: '+esc(a.iata||'N/A')+'<br>'+a.lat.toFixed(5)+', '+a.lon.toFixed(5));
-  marker.addTo(airportLayer);if(++shown>=max)break;
- }
-}
+let airports=null,airportLoading=false,airportError=false;
+function csvRows(csv){const rows=[];let row=[],field='',quoted=false;for(let i=0;i<csv.length;i++){const ch=csv[i];if(ch==='"'){if(quoted&&csv[i+1]==='"'){field+='"';i++}else quoted=!quoted}else if(ch===','&&!quoted){row.push(field);field=''}else if((ch==='\n'||ch==='\r')&&!quoted){if(ch==='\r'&&csv[i+1]==='\n')i++;row.push(field);if(row.length>1)rows.push(row);row=[];field=''}else field+=ch}if(field||row.length){row.push(field);rows.push(row)}return rows}
+async function loadAirports(){if(airports||airportLoading||airportError)return;airportLoading=true;try{const r=await fetch('https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/airports.csv',{cache:'force-cache'});if(!r.ok)throw Error('HTTP '+r.status);const rows=csvRows(await r.text()),header=rows.shift(),ix=n=>header.indexOf(n),ident=ix('ident'),gps=ix('gps_code'),type=ix('type'),lat=ix('latitude_deg'),lon=ix('longitude_deg'),name=ix('name'),iata=ix('iata_code');airports=[];for(const row of rows){const t=row[type],code=((gps>=0?row[gps]:'')||row[ident]||'').trim().toUpperCase(),la=Number(row[lat]),lo=Number(row[lon]);if(!['large_airport','medium_airport','small_airport'].includes(t)||!/^[A-Z]{4}$/.test(code)||!Number.isFinite(la)||!Number.isFinite(lo))continue;airports.push({lat:la,lon:lo,code,type:t,name:row[name],iata:iata>=0?row[iata]:''})}renderAirports()}catch(e){airportError=true;console.warn('Airport labels unavailable:',e)}finally{airportLoading=false}}
+function renderAirports(){airportLayer.clearLayers();if(!map.hasLayer(airportLayer))return;const z=map.getZoom();if(z<6||!airports)return;const bounds=map.getBounds().pad(.1),max=z<9?160:z<12?350:650;let shown=0;for(const a of airports){if(z<9&&a.type!=='large_airport')continue;if(z<12&&a.type==='small_airport')continue;if(!bounds.contains([a.lat,a.lon]))continue;L.marker([a.lat,a.lon],{icon:L.divIcon({className:'',html:'<span class="icao-label">'+a.code+'</span>',iconSize:[48,18],iconAnchor:[24,9]}),interactive:true}).bindPopup('<b>'+esc(a.code)+'</b> — '+esc(a.name)+'<br>IATA: '+esc(a.iata||'N/A')).addTo(airportLayer);if(++shown>=max)break}}
 map.on('moveend zoomend',()=>{if(map.getZoom()>=6&&!airports)loadAirports();renderAirports()});
+map.on('overlayadd',e=>{if(e.layer===airportLayer){loadAirports();renderAirports()}});
 
-const layer=L.layerGroup().addTo(map), markers=new Map(); let data=[];
-function visible(c){const q=document.getElementById('search').value.trim().toUpperCase();return !q||[c.callsign,c.force,c.status,c.aircraft].join(' ').toUpperCase().includes(q)}
-function render(){layer.clearLayers();markers.clear();const list=document.getElementById('list');list.textContent='';let shown=0;
- for(const c of data){if(!visible(c))continue;shown++;const icon=L.divIcon({className:'',html:`<div style="transform:rotate(${Number(c.heading)||0}deg);font-size:20px;text-shadow:0 0 3px #000;color:#ffef7a">▲</div>`,iconSize:[20,20],iconAnchor:[10,10]});const m=L.marker([c.lat,c.lon],{icon,pane:'radarPane'}).addTo(layer);markers.set(c.id,m);m.bindPopup(`<b>${esc(c.callsign)}</b><br>${esc(c.force)} — ${esc(c.status)}<br>AC ${esc(c.aircraft)} · ${Number(c.alt_ft).toLocaleString()} ft · HDG ${esc(c.heading)}°<br>${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}<br>age ${esc(c.age_s)} s`);
- const d=document.createElement('div');d.className='contact';const a=document.createElement('div');a.className='cs';a.textContent=c.callsign;const b=document.createElement('div');b.className='meta';b.textContent=`${c.force} · AC ${c.aircraft ?? '?'} · ${Number(c.alt_ft).toLocaleString()} ft · ${c.age_s}s`;d.append(a,b);d.onclick=()=>{map.setView([c.lat,c.lon],Math.max(map.getZoom(),6));m.openPopup()};list.appendChild(d)}
- document.getElementById('count').textContent=`${shown}/${data.length} contacts`}
-async function refresh(){try{const r=await fetch('/api/radar',{cache:'no-store'}),j=await r.json();data=j.contacts||[];const s=j.source_state||{};document.getElementById('state').textContent=s.my_id_assigned?(s.state||'unknown'):(s.state||'NO GEOFS SESSION');document.getElementById('server').textContent=`server ${s.server_user_count ?? '?'}`;document.getElementById('diag').textContent=`HTTP ${s.last_http_status ?? '?'} · polls ${s.poll_successes ?? 0} · myId ${s.my_id_assigned?'yes':'no'} · users/packet ${s.last_users_in_response ?? 0} · payload ${s.last_response_bytes ?? 0} B`;render()}catch(e){document.getElementById('state').textContent='radar API error'}}
-document.getElementById('search').addEventListener('input',render);refresh();setInterval(refresh,2000);
+const trackLayer=L.layerGroup().addTo(map),markers=new Map();let data=[],activeFilter='ALL',lastSnapshotAt=0;
+function matches(c){const q=document.getElementById('search').value.trim().toUpperCase();if(activeFilter!=='ALL'&&c.category!==activeFilter)return false;return !q||[c.callsign,c.force,c.status,c.tag,c.aircraft].join(' ').toUpperCase().includes(q)}
+function markerIcon(c){const stale=Number(c.age_s)>22?' stale':'';return L.divIcon({className:'',html:`<div class="track-arrow ${cssCat(c.category)}${stale}" style="transform:rotate(${Number(c.heading)||0}deg)"></div>`,iconSize:[18,22],iconAnchor:[9,11]})}
+function popupHtml(c){return `<b>${esc(c.callsign)}</b><br>${esc(c.force)} · ${esc(c.category)}<br>Aircraft ID ${esc(c.aircraft??'?')} · ${fmtAlt(c.alt_ft)}${fmtSpeed(c.speed_kt)}<br>HDG ${esc(c.heading)}°${c.gear?' · gear '+esc(c.gear):''}<br>${Number(c.lat).toFixed(5)}, ${Number(c.lon).toFixed(5)}<br>track age ${esc(c.age_s)} s · source ${esc(c.source)}`}
+function syncMarkers(){const wanted=new Set();for(const c of data){if(!matches(c))continue;wanted.add(c.id);let m=markers.get(c.id);if(!m){m=L.marker([c.lat,c.lon],{icon:markerIcon(c),pane:'radarPane',riseOnHover:true}).addTo(trackLayer);markers.set(c.id,m)}else{m.setLatLng([c.lat,c.lon]);m.setIcon(markerIcon(c))}m.bindPopup(popupHtml(c))}for(const [id,m] of markers){if(!wanted.has(id)){trackLayer.removeLayer(m);markers.delete(id)}}}
+function renderList(){const list=document.getElementById('list');list.textContent='';const filtered=data.filter(matches),limit=120;for(const c of filtered.slice(0,limit)){const d=document.createElement('div');d.className='contact';const r=document.createElement('div');r.className='csrow';const sig=document.createElement('i');sig.className='sig';sig.style.background=`var(--${cssCat(c.category)})`;const cs=document.createElement('div');cs.className='cs';cs.textContent=c.callsign;cs.title=c.callsign;const age=document.createElement('div');age.className='age';age.textContent=c.age_s+'s';r.append(sig,cs,age);const meta=document.createElement('div');meta.className='meta';meta.textContent=`${c.force} · AC ${c.aircraft??'?'} · ${fmtAlt(c.alt_ft)}${fmtSpeed(c.speed_kt)}`;d.append(r,meta);d.onclick=()=>{const m=markers.get(c.id);map.setView([c.lat,c.lon],Math.max(map.getZoom(),7));if(m)m.openPopup()};list.appendChild(d)}if(filtered.length>limit){const more=document.createElement('div');more.className='more';more.textContent=`${filtered.length-limit} more tracks — narrow the search/filter`;list.appendChild(more)}document.getElementById('tracks').textContent=`${filtered.length}/${data.length} tracks`}
+function render(){syncMarkers();renderList()}
+function updateCounts(j){const c=j.counts||{};document.getElementById('n-all').textContent=data.length;document.getElementById('n-raf').textContent=c.RAF||0;document.getElementById('n-hostile').textContent=c.HOSTILE||0;document.getElementById('n-recognised').textContent=c.RECOGNISED||0;document.getElementById('n-unknown').textContent=c.UNKNOWN||0}
+async function refresh(){try{const r=await fetch('/api/radar',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json(),s=j.source_state||{};data=j.contacts||[];updateCounts(j);const good=s.map_state==='connected';document.getElementById('feed').textContent=good?'GLOBAL /map LIVE':`GLOBAL /map ${s.map_state||'?'}`;document.getElementById('feed').className='pill '+(good?'live':'bad');document.getElementById('snapshot').textContent=`snapshot ${s.map_user_count??s.server_user_count??'?'}`;lastSnapshotAt=Date.now();const ages=data.map(x=>Number(x.age_s)).filter(Number.isFinite);const newest=ages.length?Math.min(...ages):null;document.getElementById('fresh').textContent=newest==null?'age ?':`age ${newest.toFixed(0)}s`;const kb=s.map_last_response_bytes!=null?Math.round(s.map_last_response_bytes/1024):'?';document.getElementById('diag').textContent=`/map HTTP ${s.map_last_http_status??'?'} · snapshots ${s.map_poll_successes??0} · users ${s.map_last_users_in_response??0} · ${kb} KB · stored tracks ${data.length}`;render()}catch(e){const f=document.getElementById('feed');f.textContent='RADAR API ERROR';f.className='pill bad';document.getElementById('diag').textContent=String(e)}}
+
+document.getElementById('search').addEventListener('input',render);document.getElementById('clear').onclick=()=>{document.getElementById('search').value='';activeFilter='ALL';document.querySelectorAll('.filter').forEach(x=>x.classList.toggle('active',x.dataset.f==='ALL'));render()};document.querySelectorAll('.filter').forEach(b=>b.onclick=()=>{activeFilter=b.dataset.f;document.querySelectorAll('.filter').forEach(x=>x.classList.toggle('active',x===b));render()});document.getElementById('fit').onclick=()=>{const pts=data.filter(matches).map(c=>[c.lat,c.lon]);if(pts.length)map.fitBounds(pts,{padding:[35,35],maxZoom:6})};document.getElementById('collapse').onclick=()=>{const hud=document.getElementById('hud'),c=hud.classList.toggle('collapsed');document.getElementById('collapse').textContent=c?'+':'−';setTimeout(()=>map.invalidateSize(),120)};
+refresh();setInterval(refresh,5000);
 </script></body></html>'''
 
 
