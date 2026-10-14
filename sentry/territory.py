@@ -89,12 +89,15 @@ class TerritoryEngine:
         self.country_features = {}
         self.ready = False
         self.last_error = None
+        self.warnings = []
         self.runtime_additions = {}
         self.runtime_removals = {}
 
     async def load(self):
         try:
             self.config = json.loads(CONFIG_PATH.read_text("utf-8"))
+            if not isinstance(self.config.get("territories"), dict):
+                raise ValueError("territory config has no territories object")
             timeout = aiohttp.ClientTimeout(total=20)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(COUNTRIES_URL) as response:
@@ -106,11 +109,22 @@ class TerritoryEngine:
                 name = props.get("ADMIN") or props.get("NAME") or props.get("SOVEREIGNT")
                 if name:
                     self.country_features[str(name)] = feature.get("geometry")
-            self.ready = True
-            self.last_error = None
+
+            self.warnings = []
+            for force, item in self.config.get("territories", {}).items():
+                for country in item.get("countries", []):
+                    if country not in self.country_features:
+                        self.warnings.append(f"{force}: country not found in boundary dataset: {country}")
+                for idx, polygon in enumerate(item.get("custom_polygons", []), 1):
+                    if not isinstance(polygon, list) or len(polygon) < 3:
+                        self.warnings.append(f"{force}: custom polygon {idx} is invalid")
+
+            self.ready = not self.warnings
+            self.last_error = None if self.ready else "; ".join(self.warnings[:5])
         except Exception as exc:
             self.ready = False
-            self.last_error = f"{type(exc).__name__}: {exc}"[:200]
+            self.warnings = []
+            self.last_error = f"{type(exc).__name__}: {exc}"[:300]
 
     @property
     def version(self):
@@ -119,6 +133,26 @@ class TerritoryEngine:
     @property
     def our_force(self):
         return str(self.config.get("our_force") or "UK").upper()
+
+    @property
+    def coverage_status(self):
+        return str(self.config.get("coverage_status") or "UNSPECIFIED")
+
+    @property
+    def public_alert_scope(self):
+        return str(self.config.get("public_alert_scope") or "Configured geofences only")
+
+    def metadata(self):
+        return {
+            "ready": self.ready,
+            "version": self.version,
+            "our_force": self.our_force,
+            "coverage_status": self.coverage_status,
+            "public_alert_scope": self.public_alert_scope,
+            "warnings": list(self.warnings),
+            "source": self.config.get("source"),
+            "source_type": self.config.get("source_type"),
+        }
 
     def resolve_country(self, query):
         q = str(query or "").strip().casefold()
@@ -174,8 +208,16 @@ class TerritoryEngine:
                     "zone": label,
                     "penetration_nm": round(depth or 0.0, 1),
                     "map_version": self.version,
+                    "coverage_status": self.coverage_status,
                 }
-        return {"inside": False, "force": force, "zone": None, "penetration_nm": 0.0, "map_version": self.version}
+        return {
+            "inside": False,
+            "force": force,
+            "zone": None,
+            "penetration_nm": 0.0,
+            "map_version": self.version,
+            "coverage_status": self.coverage_status,
+        }
 
     def geojson(self, force=None):
         force = (force or self.our_force).upper()
@@ -184,10 +226,22 @@ class TerritoryEngine:
             for label, geometry in self._territory_geometries(force):
                 features.append({
                     "type": "Feature",
-                    "properties": {"force": force, "zone": label, "map_version": self.version},
+                    "properties": {
+                        "force": force,
+                        "zone": label,
+                        "map_version": self.version,
+                        "coverage_status": self.coverage_status,
+                    },
                     "geometry": geometry,
                 })
-        return {"type": "FeatureCollection", "features": features, "force": force, "map_version": self.version}
+        return {
+            "type": "FeatureCollection",
+            "features": features,
+            "force": force,
+            "map_version": self.version,
+            "coverage_status": self.coverage_status,
+            "public_alert_scope": self.public_alert_scope,
+        }
 
 
 territory_engine = TerritoryEngine()
