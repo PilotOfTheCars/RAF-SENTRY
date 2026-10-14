@@ -80,7 +80,7 @@ async def health(request):
         "discord_modules": [
             "core", "moderation", "intelligence", "automod", "global_radar",
             "operations", "training", "patrols", "weather", "watchlists",
-            "territory_admin", "analytics", "raf_roster",
+            "territory_admin", "analytics", "raf_roster", "raf_identity",
         ],
         "automod": os.getenv("SENTRY_AUTOMOD", "false").lower() == "true",
         "live_geofs_radar": _radar_live(geo),
@@ -91,6 +91,7 @@ async def health(request):
         "territory_api": "/api/territory",
         "territory_ready": territory_engine.ready,
         "territory_map_version": territory_engine.version,
+        "territory_coverage_status": territory_engine.coverage_status,
         "alert_channel_configured": bool(ALERT_CHANNEL_ID),
         "persistent_database_configured": _persistent_db_configured(),
         "readiness_checks": checks,
@@ -109,6 +110,7 @@ async def ready(request):
         "checks": checks,
         "tracks": geo.get("contacts", 0),
         "territory_map_version": territory_engine.version,
+        "territory_coverage_status": territory_engine.coverage_status,
         "persistent_database_configured": _persistent_db_configured(),
     }, status=200 if ok else 503)
     response.headers["Cache-Control"] = "no-store"
@@ -188,6 +190,7 @@ async def sentry_status(interaction: discord.Interaction):
     embed.add_field(name="Tracks", value=str(geo.get("contacts", 0)), inline=True)
     embed.add_field(name="Snapshot users", value=str(geo.get("map_user_count", geo.get("server_user_count", "?"))), inline=True)
     embed.add_field(name="Territory", value="READY" if territory_engine.ready else "DEGRADED", inline=True)
+    embed.add_field(name="Coverage", value=territory_engine.coverage_status, inline=True)
     embed.add_field(name="Alert channel", value="CONFIGURED" if ALERT_CHANNEL_ID else "NOT SET", inline=True)
     embed.add_field(name="History DB", value="PERSISTENT" if _persistent_db_configured() else "EPHEMERAL", inline=True)
     embed.set_footer(text="Use /sentry_satellite for GeoFS diagnostics and /ready for public-service readiness.")
@@ -236,7 +239,7 @@ async def on_app_command_error(interaction, error):
 async def setup_hook():
     extensions = (
         "sentry.moderation", "sentry.intelligence", "sentry.automod", "sentry.radar",
-        "sentry.operations", "sentry.admin_ops", "sentry.force_registry",
+        "sentry.operations", "sentry.admin_ops", "sentry.force_registry", "sentry.raf_identity",
     )
     for extension in extensions:
         try:
