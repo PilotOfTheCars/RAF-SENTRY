@@ -51,7 +51,6 @@ def _inside_geometry(lon, lat, geometry):
 
 
 def _point_segment_nm(lat, lon, lat1, lon1, lat2, lon2):
-    # Local equirectangular approximation is accurate enough for border depth.
     mean = math.radians((lat + lat1 + lat2) / 3.0)
     kx = 60.0405 * max(0.05, math.cos(mean))
     ky = 60.0405
@@ -143,6 +142,18 @@ class TerritoryEngine:
                     "map_version": self.version,
                 }
         return {"inside": False, "force": force, "zone": None, "penetration_nm": 0.0, "map_version": self.version}
+
+    def geojson(self, force=None):
+        force = (force or self.our_force).upper()
+        features = []
+        if self.ready:
+            for label, geometry in self._territory_geometries(force):
+                features.append({
+                    "type": "Feature",
+                    "properties": {"force": force, "zone": label, "map_version": self.version},
+                    "geometry": geometry,
+                })
+        return {"type": "FeatureCollection", "features": features, "force": force, "map_version": self.version}
 
 
 territory_engine = TerritoryEngine()
