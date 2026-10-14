@@ -5,7 +5,7 @@ import time
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from sentry.headless_probe import headless_probe
 from sentry.registry import classify_callsign
@@ -131,6 +131,25 @@ class RadarLinks(discord.ui.View):
 class Radar(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.presence_loop.start()
+
+    def cog_unload(self):
+        self.presence_loop.cancel()
+
+    @tasks.loop(seconds=60)
+    async def presence_loop(self):
+        s = headless_probe.status()
+        tracks = s.get("contacts", 0)
+        if _feed_live(s):
+            mrp = sum(1 for c in _contacts() if _is_mrp(c))
+            activity = discord.Activity(type=discord.ActivityType.watching, name=f"{tracks} GeoFS tracks · {mrp} MRP")
+            await self.bot.change_presence(status=discord.Status.online, activity=activity)
+        else:
+            await self.bot.change_presence(status=discord.Status.idle, activity=discord.Game(name="SENTRY feed reconnecting"))
+
+    @presence_loop.before_loop
+    async def before_presence_loop(self):
+        await self.bot.wait_until_ready()
 
     @app_commands.command(name="sentry_satellite", description="Show global GeoFS collection health")
     async def satellite(self, interaction: discord.Interaction):
