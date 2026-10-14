@@ -14,15 +14,15 @@ from discord import app_commands
 from discord.ext import commands
 
 DB_PATH = os.getenv("SENTRY_DB_PATH", "./sentry.sqlite3")
+PRIMARY_GUILD_ID = int(os.getenv("SENTRY_PRIMARY_GUILD_ID", "0") or 0)
 FORCE_TAG = "UK"
 FORCE_NAME = "Royal Air Force"
 
 
-class ForceRegistry(commands.Cog):
-    def __init__(self, bot):
-        self.bot = bot
-        Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(DB_PATH, timeout=10)
+class RAFRosterStore:
+    def __init__(self, path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, timeout=10)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.execute("""CREATE TABLE IF NOT EXISTS force_roster (
@@ -38,7 +38,6 @@ class ForceRegistry(commands.Cog):
             notes TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(guild_id, geofs_id)
         )""")
-        # Migrate databases created by older SENTRY builds.
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(force_roster)")}
         for column, ddl in (
             ("status", "ALTER TABLE force_roster ADD COLUMN status TEXT NOT NULL DEFAULT 'ROSTER_VERIFIED'"),
@@ -49,16 +48,28 @@ class ForceRegistry(commands.Cog):
                 self.db.execute(ddl)
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_force_roster_member ON force_roster(guild_id,discord_id,status)")
         self.db.commit()
+        self._verified = set()
+        self.refresh_cache()
 
-    def cog_unload(self):
-        self.db.close()
+    def refresh_cache(self):
+        if PRIMARY_GUILD_ID:
+            rows = self.db.execute(
+                "SELECT geofs_id FROM force_roster WHERE guild_id=? AND status='ROSTER_VERIFIED'",
+                (PRIMARY_GUILD_ID,),
+            ).fetchall()
+        else:
+            rows = self.db.execute("SELECT DISTINCT geofs_id FROM force_roster WHERE status='ROSTER_VERIFIED'").fetchall()
+        self._verified = {str(row[0]) for row in rows}
+
+    def is_verified(self, geofs_id):
+        return str(geofs_id or "") in self._verified
 
     @staticmethod
-    def _clean_id(value):
+    def clean_id(value):
         value = str(value or "").strip()
         return value if value.isdigit() and 1 <= len(value) <= 24 else None
 
-    def _upsert(self, guild_id, geofs_id, member_id, callsign, actor_id, status, requested_by=None, notes=""):
+    def upsert(self, guild_id, geofs_id, member_id, callsign, actor_id, status, requested_by=None, notes=""):
         self.db.execute("""INSERT INTO force_roster(
                 guild_id,geofs_id,force_tag,discord_id,callsign,registered_by,status,requested_by,notes)
             VALUES(?,?,?,?,?,?,?,?,?)
@@ -68,15 +79,36 @@ class ForceRegistry(commands.Cog):
                 status=excluded.status,requested_by=excluded.requested_by,notes=excluded.notes""",
             (guild_id,geofs_id,FORCE_TAG,member_id,callsign[:64],actor_id,status,requested_by,notes[:300]))
         self.db.commit()
+        self.refresh_cache()
+
+    def remove(self, guild_id, geofs_id):
+        cur = self.db.execute("DELETE FROM force_roster WHERE guild_id=? AND geofs_id=?", (guild_id, geofs_id))
+        self.db.commit()
+        self.refresh_cache()
+        return cur.rowcount
+
+
+raf_registry = RAFRosterStore(DB_PATH)
+
+
+def is_verified_raf(geofs_id):
+    """Fast cached check used by radar/UI classification."""
+    return raf_registry.is_verified(geofs_id)
+
+
+class ForceRegistry(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.store = raf_registry
 
     @app_commands.command(name="raf_register", description="Submit your GeoFS account ID for RAF roster approval")
     async def register(self, interaction: discord.Interaction, geofs_id: str, callsign: str = ""):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.", ephemeral=True)
-        gid = self._clean_id(geofs_id)
+        gid = self.store.clean_id(geofs_id)
         if not gid:
             return await interaction.response.send_message("Enter a numeric GeoFS account ID, not a session token.", ephemeral=True)
-        existing = self.db.execute(
+        existing = self.store.db.execute(
             "SELECT discord_id,status FROM force_roster WHERE guild_id=? AND geofs_id=?",
             (interaction.guild_id,gid),
         ).fetchone()
@@ -84,7 +116,7 @@ class ForceRegistry(commands.Cog):
             return await interaction.response.send_message("That GeoFS ID is already RAF roster verified.", ephemeral=True)
         if existing and existing[0] not in (None, interaction.user.id):
             return await interaction.response.send_message("That GeoFS ID is already associated with another RAF roster request. Staff must review it.", ephemeral=True)
-        self._upsert(interaction.guild_id,gid,interaction.user.id,callsign,interaction.user.id,"PENDING",interaction.user.id)
+        self.store.upsert(interaction.guild_id,gid,interaction.user.id,callsign,interaction.user.id,"PENDING",interaction.user.id)
         await interaction.response.send_message(
             f"**RAF ROSTER REQUEST SUBMITTED**\nGeoFS ID: `{gid}`\nCallsign: {discord.utils.escape_markdown(callsign or 'not supplied')}\nStatus: **PENDING STAFF APPROVAL**",
             ephemeral=True,
@@ -95,13 +127,13 @@ class ForceRegistry(commands.Cog):
     async def approve(self, interaction: discord.Interaction, member: discord.Member):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.", ephemeral=True)
-        row = self.db.execute(
+        row = self.store.db.execute(
             "SELECT geofs_id,callsign FROM force_roster WHERE guild_id=? AND discord_id=? AND status='PENDING' ORDER BY registered_at DESC LIMIT 1",
             (interaction.guild_id,member.id),
         ).fetchone()
         if not row:
             return await interaction.response.send_message("No pending RAF roster request for that member.", ephemeral=True)
-        self._upsert(interaction.guild_id,row[0],member.id,row[1] or "",interaction.user.id,"ROSTER_VERIFIED",member.id)
+        self.store.upsert(interaction.guild_id,row[0],member.id,row[1] or "",interaction.user.id,"ROSTER_VERIFIED",member.id)
         await interaction.response.send_message(
             f"**RAF ROSTER VERIFIED**\nGeoFS ID: `{row[0]}`\nMember: {member.mention}",
             allowed_mentions=discord.AllowedMentions.none(),
@@ -112,16 +144,16 @@ class ForceRegistry(commands.Cog):
     async def add(self, interaction: discord.Interaction, geofs_id: str, member: discord.Member, callsign: str = "", notes: str = ""):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.", ephemeral=True)
-        gid = self._clean_id(geofs_id)
+        gid = self.store.clean_id(geofs_id)
         if not gid:
             return await interaction.response.send_message("Enter a numeric GeoFS account ID, not a session token.", ephemeral=True)
-        conflict = self.db.execute(
+        conflict = self.store.db.execute(
             "SELECT discord_id,status FROM force_roster WHERE guild_id=? AND geofs_id=?",
             (interaction.guild_id,gid),
         ).fetchone()
         if conflict and conflict[0] not in (None,member.id):
             return await interaction.response.send_message("That GeoFS ID is already assigned to another member. Review/remove the existing entry first.", ephemeral=True)
-        self._upsert(interaction.guild_id,gid,member.id,callsign,interaction.user.id,"ROSTER_VERIFIED",member.id,notes)
+        self.store.upsert(interaction.guild_id,gid,member.id,callsign,interaction.user.id,"ROSTER_VERIFIED",member.id,notes)
         await interaction.response.send_message(
             f"**RAF ROSTER VERIFIED**\nGeoFS ID: `{gid}`\nMember: {member.mention}\nCallsign on file: {discord.utils.escape_markdown(callsign or 'none')}",
             allowed_mentions=discord.AllowedMentions.none(),
@@ -132,15 +164,14 @@ class ForceRegistry(commands.Cog):
     async def remove(self, interaction: discord.Interaction, geofs_id: str):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.", ephemeral=True)
-        cur = self.db.execute("DELETE FROM force_roster WHERE guild_id=? AND geofs_id=?",(interaction.guild_id,str(geofs_id).strip()))
-        self.db.commit()
-        await interaction.response.send_message("RAF roster entry removed." if cur.rowcount else "GeoFS ID not found.", ephemeral=True)
+        count = self.store.remove(interaction.guild_id, str(geofs_id).strip())
+        await interaction.response.send_message("RAF roster entry removed." if count else "GeoFS ID not found.", ephemeral=True)
 
     @app_commands.command(name="raf_lookup", description="Look up a GeoFS account on the RAF roster")
     async def lookup(self, interaction: discord.Interaction, geofs_id: str):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.", ephemeral=True)
-        row = self.db.execute(
+        row = self.store.db.execute(
             "SELECT discord_id,callsign,status,registered_at,registered_by,notes FROM force_roster WHERE guild_id=? AND geofs_id=?",
             (interaction.guild_id,str(geofs_id).strip()),
         ).fetchone()
@@ -160,7 +191,7 @@ class ForceRegistry(commands.Cog):
     async def roster(self, interaction: discord.Interaction):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.", ephemeral=True)
-        rows = self.db.execute(
+        rows = self.store.db.execute(
             "SELECT geofs_id,discord_id,callsign FROM force_roster WHERE guild_id=? AND status='ROSTER_VERIFIED' ORDER BY registered_at DESC LIMIT 50",
             (interaction.guild_id,),
         ).fetchall()
@@ -174,7 +205,7 @@ class ForceRegistry(commands.Cog):
     @app_commands.command(name="raf_pending", description="RAF staff: view pending roster requests")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def pending(self, interaction: discord.Interaction):
-        rows = self.db.execute(
+        rows = self.store.db.execute(
             "SELECT geofs_id,discord_id,callsign,registered_at FROM force_roster WHERE guild_id=? AND status='PENDING' ORDER BY registered_at ASC LIMIT 50",
             (interaction.guild_id,),
         ).fetchall()
