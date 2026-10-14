@@ -8,6 +8,7 @@ from sentry.headless_probe import headless_probe
 from sentry.registry import classify_callsign
 import sentry.radar as radar
 import sentry.radar_web as radar_web
+from sentry.radar_persistence import RadarPersistence
 
 _BASE_RADAR_PAYLOAD = radar_web.radar_payload
 
@@ -62,3 +63,5 @@ async def setup(bot):
     radar._category = verified_category
     # HTTP radar API resolves radar_payload from sentry.radar_web at request time.
     radar_web.radar_payload = verified_radar_payload
+    # Reduce SQLite churn from ~1000-contact world snapshots on small deployments.
+    await bot.add_cog(RadarPersistence(bot))
