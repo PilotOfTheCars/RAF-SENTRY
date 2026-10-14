@@ -1,6 +1,8 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+
 from sentry.registry import classify_callsign
 from sentry.engine import respond
 from sentry.storage import Store
@@ -12,6 +14,12 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(classify_callsign("[U]-47")["status"], "HOSTILE_BY_RAF_POLICY")
         self.assertEqual(classify_callsign("RAAF-04")["status"], "DIPLOMACY_UNDETERMINED")
 
+    def test_force_tag_anywhere(self):
+        self.assertEqual(classify_callsign("[EVENT] POTC [UK]")["tag"], "UK")
+        self.assertEqual(classify_callsign("POTC-UK-01")["tag"], "UK")
+        self.assertEqual(classify_callsign("USAIR123")["tag"], "")
+        self.assertEqual(classify_callsign("[UK] [RAAF] TEST")["status"], "AMBIGUOUS")
+
     def test_response(self):
         self.assertIn("＠everyone", respond("incursion", callsign="@everyone", visits=6))
 
@@ -22,6 +30,14 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(store.record(123, "PLAAF-21"), 2)
             self.assertEqual(store.count(456, "PLAAF-21"), 0)
             store.db.close()
+
+    def test_territory_config_shape(self):
+        data = json.loads(Path("data/mrp_territories.json").read_text("utf-8"))
+        self.assertEqual(data["our_force"], "UK")
+        self.assertIn("UK", data["territories"])
+        self.assertIn("United Kingdom", data["territories"]["UK"]["countries"])
+        self.assertIn("Greenland", data["territories"]["UK"]["countries"])
+        self.assertIn("coverage_status", data)
 
 
 if __name__ == "__main__":
