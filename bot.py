@@ -34,7 +34,7 @@ async def health(request):
         "discord_connected":bot.is_ready(),
         "discord_guilds":len(bot.guilds),
         "discord_latency_ms":round(bot.latency*1000,1) if bot.is_ready() else None,
-        "discord_modules":["core","moderation","intelligence","automod","global_radar","operations","training","patrols","weather","watchlists"],
+        "discord_modules":["core","moderation","intelligence","automod","global_radar","operations","training","patrols","weather","watchlists","territory_admin","analytics"],
         "automod":os.getenv("SENTRY_AUTOMOD","false").lower()=="true",
         "live_geofs_radar":_radar_live(geo),
         "radar_tracks":geo.get("contacts",0),
@@ -62,10 +62,11 @@ async def sentry_help(interaction:discord.Interaction):
     embed.add_field(name="Live search / proximity",value="`/sentry_search` `/sentry_search_keyword` `/sentry_pilot_near_pilot` `/sentry_pilot_near_airport` `/sentry_formation`",inline=False)
     embed.add_field(name="Pilot identity",value="`/sentry_link_geofs` `/sentry_verify_link` `/sentry_unlink_geofs` `/sentry_user_info`",inline=False)
     embed.add_field(name="RAF patrols",value="`/sentry_patrol_start` `/sentry_patrol_end` `/sentry_patrol_stats` `/sentry_patrol_leaderboard` `/sentry_patrollers`",inline=False)
-    embed.add_field(name="Training",value="`/sentry_training_log` `/sentry_training_logs` `/sentry_trainer_assign` `/sentry_trainer_remove` `/sentry_trainer_stats`",inline=False)
+    embed.add_field(name="Training",value="`/sentry_training_log` `/sentry_training_logs` `/sentry_trainer_assign` `/sentry_trainer_remove` `/sentry_trainer_stats` `/sentry_training_all` `/sentry_training_delete` `/sentry_training_clear`",inline=False)
     embed.add_field(name="GMRP records",value="`/sentry_log_kill` `/sentry_kill_logs` `/sentry_kill_leaderboard` `/sentry_reset_kills` `/sentry_events` `/sentry_gmrp`",inline=False)
     embed.add_field(name="Watch / readiness",value="`/sentry_watch_add` `/sentry_watch_remove` `/sentry_watchlist` `/sentry_loa` `/sentry_unloa` `/sentry_loa_list` `/sentry_reminder`",inline=False)
     embed.add_field(name="Aviation utilities",value="`/sentry_metar` `/sentry_taf` `/sentry_spawn_airport` `/sentry_ping`",inline=False)
+    embed.add_field(name="Advanced admin / analytics",value="`/sentry_territory_add` `/sentry_territory_remove` `/sentry_territory_reload` `/sentry_callsign_change` `/sentry_intruder_leaderboard` `/sentry_risk` `/sentry_trainer_assignment`",inline=False)
     embed.add_field(name="Intelligence / staff",value="`/sentry_pilot` `/sentry_profile_set` `/sentry_event` `/sentry_note` `/sentry_notes`",inline=False)
     embed.add_field(name="Moderation",value="`/sentry_warn` `/sentry_timeout` `/sentry_kick` `/sentry_ban` `/sentry_announce` `/sentry_modhistory`",inline=False)
     embed.set_footer(text="Live GeoFS telemetry is observational. Official GMRP validation remains separate.")
@@ -113,7 +114,7 @@ async def on_app_command_error(interaction,error):
 
 @bot.event
 async def setup_hook():
-    for extension in ("sentry.moderation","sentry.intelligence","sentry.automod","sentry.radar","sentry.operations"):
+    for extension in ("sentry.moderation","sentry.intelligence","sentry.automod","sentry.radar","sentry.operations","sentry.admin_ops"):
         await bot.load_extension(extension)
     await bot.tree.sync()
 
