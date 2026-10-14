@@ -42,6 +42,8 @@ A callsign containing `[UK]` is only a claimed tag. RAF roster verification is s
 
 `ROSTER_VERIFIED` means RAF staff confirmed that GeoFS ID belongs on the RAF roster. It is not independent proof of real-world identity.
 
+Live radar classification is wired to this roster: a `[UK]` callsign without a roster-verified GeoFS ID remains a recognised UK claim, while verified RAF accounts are rendered/filtered as RAF traffic.
+
 ## Radar and intelligence
 
 Important commands include:
@@ -58,11 +60,13 @@ Run `/sentry_help` in Discord for the complete command-centre index.
 
 ## Territory monitoring
 
-The geofence engine uses Natural Earth country geometry plus optional custom polygons from `data/mrp_territories.json`.
+The geofence engine supports Natural Earth country geometry and arbitrary custom polygons from `data/mrp_territories.json`.
 
 Current map version: `GMRP-11-10-2026`.
 
-The current raster-derived configuration is intentionally conservative and explicitly reports its `coverage_status` through `/api/territory`. Automatic alerts are authoritative only for sectors currently configured in the territory file. Do not claim complete GMRP territorial coverage until the raster source map has been converted to approved vector boundaries.
+The supplied GMRP territory image has now been digitised directly. SENTRY isolates the exact `[UK] United Kingdom` map colour, uses a fitted Robinson projection to reverse-project those raster regions into geographic coordinates, and stores the result as **44 geofence polygons / 394 vertices**. That captures the RAF-coloured mainland, island, overseas and split-map regions shown by the supplied raster instead of assuming only whole countries.
+
+`/api/territory` reports `RASTER_DIGITISED_FULL_RAF_COLOR` and exposes the actual polygons used by SENTRY. Boundaries are approximate to the source-map resolution, so they are suitable for GMRP roleplay alerts but are not survey-grade borders.
 
 Staff can temporarily add/remove whole-country monitoring sectors using the territory admin commands. Runtime overrides are stored in the SENTRY database.
 
@@ -84,7 +88,7 @@ SQLite is used by default. On normal Render Free filesystem storage, `./sentry.s
 - HTTP responses include baseline security headers.
 - `/ready` provides a strict readiness check.
 - Discord permissions guard staff/admin commands.
-- RAF roster verification is separate from callsign tags.
+- RAF roster verification is separate from callsign tags and is used by live radar classification.
 - Session secrets are never exposed by health endpoints.
 - GeoFS collection is read-only for the global `/map` radar.
 - Automated territory alerts are roleplay observations, not combat validation or engagement authority.
@@ -115,7 +119,7 @@ Before announcing the bot publicly, confirm:
 - `/health` shows `discord_connected: true`
 - `/health` shows `live_geofs_radar: true`
 - `/api/radar` contains current contacts
-- `/api/territory` reports the expected map version and coverage status
+- `/api/territory` reports `RASTER_DIGITISED_FULL_RAF_COLOR`
 - the RAF alert channel is configured
 - `SENTRY_PRIMARY_GUILD_ID` is set
 - long-term storage is persistent if you need durable records
