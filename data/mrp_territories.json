@@ -1,7 +1,10 @@
 {
   "version": "GMRP-11-10-2026",
   "source": "Bond Lee territory map supplied by RAF command",
+  "source_type": "raster_reference",
   "our_force": "UK",
+  "coverage_status": "PARTIAL_VERIFIED_SECTORS",
+  "public_alert_scope": "Automatic incursions are authoritative only for configured sectors below. Do not claim full-map coverage until the raster map has been converted to approved vector boundaries.",
   "territories": {
     "UK": {
       "label": "United Kingdom (RAF)",
@@ -9,5 +12,5 @@
       "custom_polygons": []
     }
   },
-  "notes": "Country-level ownership is intentionally conservative. The engine also supports custom polygons for split/striped territories when a future map is digitised. Update this file whenever GMRP territory ownership changes."
+  "notes": "Current configured RAF sectors are United Kingdom and Greenland. The engine supports custom polygons for split, striped, island, and special zones. Update this file whenever the official GMRP territory map changes, and keep coverage_status accurate."
 }
