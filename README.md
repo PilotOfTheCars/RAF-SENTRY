@@ -1,60 +1,123 @@
-# RAF SENTRY — Render deployment
+# RAF SENTRY
 
-Python Discord bot with deterministic responses, moderation, intelligence records, an HTTP health endpoint, and an **experimental browserless GeoFS multiplayer client**.
+RAF SENTRY is a Discord + web command centre for GeoFS/GMRP operations. It combines a worldwide GeoFS traffic picture, RAF territory monitoring, automatic roleplay scramble alerts, RAF roster verification, patrol/training/admin workflows, and a public browser radar.
 
-## Deploy to Render
-1. Create a **Web Service** connected to `PilotOfTheCars/RAF-SENTRY`.
-2. Choose **Docker** runtime and the **Free** instance if available.
-3. Set `DISCORD_BOT_TOKEN` as a Render secret. Never put it in GitHub or public chat.
-4. Set health check path to `/health`.
-5. Deploy and check `/health` plus Render logs.
+## Public endpoints
 
-Render supplies `PORT`; the service listens on `0.0.0.0`.
+- `/` — service index
+- `/health` — detailed health and diagnostics
+- `/ready` — public readiness gate (`200` when core systems are ready, `503` otherwise)
+- `/radar` — browser world radar
+- `/api/radar` — live radar JSON
+- `/api/territory` — configured RAF geofence GeoJSON + coverage metadata
 
-## Discord systems
-Core: `/sentry_help`, `/sentry_status`, `/sentry_identify`, `/sentry_contact`, `/sentry_history`, `/sentry_scramble`.
+Production URL: `https://raf-sentry.onrender.com`
 
-Moderation: `/sentry_warn`, `/sentry_timeout`, `/sentry_kick`, `/sentry_ban`, `/sentry_announce`, `/sentry_modhistory`.
+## Production deployment
 
-Intelligence: `/sentry_pilot`, `/sentry_profile_set`, `/sentry_event`, `/sentry_events`, `/sentry_note`, `/sentry_notes`, `/sentry_gmrp`.
+1. Deploy this repository as a Docker web service.
+2. Set `DISCORD_BOT_TOKEN` as a secret.
+3. Set `GEOFS_HEADLESS_ENABLED=true`.
+4. Set `GEOFS_MULTIPLAYER_URL=https://mps.geo-fs.com/update?l=4`.
+5. Set `SENTRY_ALERT_CHANNEL_ID` to the RAF alert channel.
+6. Set `SENTRY_PRIMARY_GUILD_ID` to the RAF Discord server ID.
+7. Set the GeoFS dedicated-account credentials only in the host environment if you keep the optional `/update` diagnostic enabled.
+8. Set the health check to `/ready` for a strict deployment gate, or `/health` for diagnostics.
+9. Use a persistent mounted database path for `SENTRY_DB_PATH` if you need roster/training/history data to survive redeploys.
+10. Add `CARTO_BASEMAPS_API_KEY` for the tactical raster basemap and restrict the key to the SENTRY domain where possible.
 
-Radar: `/sentry_satellite`, `/sentry_radar`, `/sentry_track`, plus `/radar` and `/api/radar`.
+Never commit Discord tokens, GeoFS session IDs, or other secrets.
 
-## Experimental headless GeoFS client
-The client is deliberately disabled by default. It does not launch Chromium, Cesium, WebGL, or a GeoFS tab. It mirrors the normal multiplayer update shape using a **legitimate dedicated GeoFS account session** and converts every returned `users` record into a lightweight virtual radar aircraft in Python memory.
+## RAF roster verification
 
-Configure with:
+A callsign containing `[UK]` is only a claimed tag. RAF roster verification is staff-controlled and based on the GeoFS account ID.
 
-- `GEOFS_HEADLESS_ENABLED=true`
-- `GEOFS_MULTIPLAYER_URL=https://mps.geo-fs.com/update?l=4`
-- `GEOFS_ACCOUNT_ID=<dedicated SENTRY account id>`
-- `GEOFS_SESSION_ID=<dedicated SENTRY session id>`
-- `GEOFS_AIRCRAFT_ID=2`
-- `GEOFS_LAT`, `GEOFS_LON`, `GEOFS_ALT_M`
-- `GEOFS_POLL_SECONDS=0.5`
+- `/raf_register` — pilot submits their GeoFS ID for approval
+- `/raf_approve` — RAF staff approve a pending request
+- `/raf_add` — RAF staff directly add/verify a pilot ID
+- `/raf_remove` — remove a pilot from the RAF roster
+- `/raf_lookup` — inspect a roster entry
+- `/raf_roster` — list verified RAF pilots
+- `/raf_pending` — staff view pending requests
 
-`GEOFS_SESSION_ID` is an authentication secret. Put it directly into Render Environment and never commit it, post it in Discord, or paste it into ChatGPT. If it is exposed, end that GeoFS session and create a new one.
+`ROSTER_VERIFIED` means RAF staff confirmed that GeoFS ID belongs on the RAF roster. It is not independent proof of real-world identity.
 
-The response cache is RAM-conscious: contacts expire after 30 seconds and only compact player state is retained. Chat-message content is ignored and not stored.
+## Radar and intelligence
 
-A successful radar session should show `my_id_assigned=true`. HTTP 200 alone does **not** mean the client has joined GeoFS multiplayer.
+Important commands include:
 
-## Radar map
-`/radar` uses satellite imagery by default with optional OpenStreetMap, explicit land/coast borders, territorial-sea overlays, zoom-dependent ICAO airport labels, and live virtual aircraft markers generated from the GeoFS `users` response.
+- `/sentry_radar`, `/sentry_track`, `/sentry_near`, `/sentry_forces`, `/sentry_satellite`, `/sentry_map`
+- `/sentry_pilotstats`, `/sentry_intrusions`, `/sentry_territory`
+- `/sentry_search`, `/sentry_search_keyword`, `/sentry_pilot_near_pilot`, `/sentry_pilot_near_airport`, `/sentry_formation`
+- `/sentry_watch_add`, `/sentry_watch_remove`, `/sentry_watchlist`
+- `/sentry_patrol_start`, `/sentry_patrol_end`, `/sentry_patrol_stats`, `/sentry_patrol_leaderboard`, `/sentry_patrollers`
+- `/sentry_training_log`, `/sentry_training_logs`, `/sentry_trainer_assign`, `/sentry_trainer_remove`, `/sentry_trainer_stats`
+- `/sentry_metar`, `/sentry_taf`, `/sentry_spawn_airport`
 
-## Security and limitations
-- SQLite on Render Free is ephemeral and may disappear on restart or redeployment.
-- Member/message-content intents default off unless explicitly configured.
-- Automod is opt-in.
-- Headless GeoFS collection is experimental until a valid live session returns users.
-- A received callsign is not authenticated identity proof.
-- SENTRY distinguishes manual/assessed intelligence from verified live observations.
-- The GMRP Code remains authoritative; SENTRY does not validate combat.
-- Render free hosting and external uptime checks do not guarantee continuous uptime.
+Run `/sentry_help` in Discord for the complete command-centre index.
 
-## Local
-`python -m pip install -r requirements.txt`
+## Territory monitoring
 
-Set `DISCORD_BOT_TOKEN`, then run `python bot.py`.
+The geofence engine uses Natural Earth country geometry plus optional custom polygons from `data/mrp_territories.json`.
 
-Tests: `python -m unittest discover -s tests -v`.
+Current map version: `GMRP-11-10-2026`.
+
+The current raster-derived configuration is intentionally conservative and explicitly reports its `coverage_status` through `/api/territory`. Automatic alerts are authoritative only for sectors currently configured in the territory file. Do not claim complete GMRP territorial coverage until the raster source map has been converted to approved vector boundaries.
+
+Staff can temporarily add/remove whole-country monitoring sectors using the territory admin commands. Runtime overrides are stored in the SENTRY database.
+
+## GeoFS traffic source
+
+The broad world radar is sourced from GeoFS's `/map` multiplayer snapshot on a deliberately slow cadence. The old `/update` path is retained only as a local-session diagnostic and is suspended automatically when GeoFS does not assign the detached client.
+
+The radar stores compact game telemetry only: GeoFS account/session IDs exposed by the multiplayer feed, callsign, aircraft ID, position, altitude/heading, state fields, source and timestamps. SENTRY does not attempt to collect IP addresses, device information, private account data, or real-world identity.
+
+## Persistence
+
+SQLite is used by default. On normal Render Free filesystem storage, `./sentry.sqlite3` is ephemeral and can disappear on redeploy/restart. Live radar still works, but roster, training, patrol, watchlist and historical intelligence records are not durable unless `SENTRY_DB_PATH` points to persistent storage.
+
+`/health` reports `persistent_database_configured` so this is visible operationally.
+
+## Security / release hardening
+
+- Docker runs as an unprivileged user.
+- HTTP responses include baseline security headers.
+- `/ready` provides a strict readiness check.
+- Discord permissions guard staff/admin commands.
+- RAF roster verification is separate from callsign tags.
+- Session secrets are never exposed by health endpoints.
+- GeoFS collection is read-only for the global `/map` radar.
+- Automated territory alerts are roleplay observations, not combat validation or engagement authority.
+- GMRP outcome records retain `OBSERVED`, `ASSESSED`, and `OFFICIALLY_VALIDATED` provenance.
+
+## CI / tests
+
+Every push and pull request runs GitHub Actions:
+
+```bash
+python -m compileall -q bot.py sentry tests
+python -m unittest discover -s tests -v
+```
+
+Local setup:
+
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python bot.py
+```
+
+## Public release checklist
+
+Before announcing the bot publicly, confirm:
+
+- `/ready` returns HTTP 200
+- `/health` shows `discord_connected: true`
+- `/health` shows `live_geofs_radar: true`
+- `/api/radar` contains current contacts
+- `/api/territory` reports the expected map version and coverage status
+- the RAF alert channel is configured
+- `SENTRY_PRIMARY_GUILD_ID` is set
+- long-term storage is persistent if you need durable records
+- the latest GitHub Actions CI run passes
+- exposed Discord/GeoFS/CARTO credentials have been rotated and restricted as appropriate
