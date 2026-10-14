@@ -1,6 +1,8 @@
 """Browser-rendered global GeoFS radar for RAF SENTRY."""
 import math
+import os
 import time
+from urllib.parse import quote
 
 from aiohttp import web
 
@@ -138,7 +140,7 @@ RADAR_HTML = r'''<!doctype html>
 <script>
 const map=L.map('map',{worldCopyJump:true,preferCanvas:true,zoomControl:true}).setView([24,18],2);
 const street=L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap contributors'});
-const tactical=L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'});
+const tactical=L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png__CARTO_KEY_QUERY__',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'});
 const satellite=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Tiles © Esri, Maxar, Earthstar Geographics and the GIS User Community'}).addTo(map);
 
 const borderPane=map.createPane('borderPane');borderPane.style.zIndex=430;borderPane.style.pointerEvents='none';
@@ -180,4 +182,8 @@ refresh();setInterval(refresh,5000);
 
 
 async def radar_page(request):
-    return web.Response(text=RADAR_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+    key = os.getenv("CARTO_BASEMAPS_API_KEY", "").strip()
+    # Browser tile requests necessarily expose the key; restrict it to the radar domain.
+    query = "?key=" + quote(key, safe="") if key else ""
+    html = RADAR_HTML.replace("__CARTO_KEY_QUERY__", query)
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
