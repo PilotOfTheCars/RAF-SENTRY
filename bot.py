@@ -22,14 +22,23 @@ intents.message_content=os.getenv("SENTRY_MESSAGE_CONTENT_INTENT","false").lower
 bot=commands.Bot(command_prefix="!sentry-",intents=intents,max_messages=100)
 store=Store(os.getenv("SENTRY_DB_PATH","./sentry.sqlite3"))
 
+
+def _radar_live(geo):
+    return geo.get("map_state") == "connected" or geo.get("state") in {"connected", "global_map_connected"}
+
+
 async def health(request):
     geo=headless_probe.status()
     return web.json_response({
         "service":"RAF SENTRY",
         "discord_connected":bot.is_ready(),
-        "discord_modules":["core","moderation","intelligence","automod","radar"],
+        "discord_guilds":len(bot.guilds),
+        "discord_latency_ms":round(bot.latency*1000,1) if bot.is_ready() else None,
+        "discord_modules":["core","moderation","intelligence","automod","global_radar"],
         "automod":os.getenv("SENTRY_AUTOMOD","false").lower()=="true",
-        "live_geofs_radar":geo["state"]=="connected",
+        "live_geofs_radar":_radar_live(geo),
+        "radar_tracks":geo.get("contacts",0),
+        "radar_snapshot_users":geo.get("map_user_count",geo.get("server_user_count")),
         "radar_page":"/radar",
         "radar_api":"/api/radar",
         "geofs_headless":geo,
@@ -44,14 +53,36 @@ async def on_ready(): logging.info("SENTRY connected as %s | guilds=%s",bot.user
 
 @bot.tree.command(name="sentry_help",description="Show RAF SENTRY systems")
 async def sentry_help(interaction:discord.Interaction):
-    await interaction.response.send_message("**RAF SENTRY — Surveillance, Engagement & Network Tracking and Reconnaissance System**\nCore: `/sentry_status` `/sentry_identify` `/sentry_contact` `/sentry_history` `/sentry_scramble`\nRadar: `/sentry_satellite` `/sentry_radar` `/sentry_track` plus web `/radar`\nIntelligence: `/sentry_pilot` `/sentry_events` `/sentry_gmrp`\nStaff intelligence: `/sentry_profile_set` `/sentry_event` `/sentry_note` `/sentry_notes`\nModeration: `/sentry_warn` `/sentry_timeout` `/sentry_kick` `/sentry_ban` `/sentry_announce` `/sentry_modhistory`\nGeoFS headless collection is experimental and only maps contacts actually delivered to SENTRY.",ephemeral=True)
+    embed=discord.Embed(
+        title="RAF SENTRY — COMMAND CENTRE",
+        colour=0x65FF88,
+        description="Surveillance, Engagement & Network Tracking and Reconnaissance System",
+    )
+    embed.add_field(name="Global radar",value="`/sentry_radar` `/sentry_track` `/sentry_near` `/sentry_forces` `/sentry_map` `/sentry_satellite`",inline=False)
+    embed.add_field(name="Core",value="`/sentry_status` `/sentry_identify` `/sentry_contact` `/sentry_history` `/sentry_scramble`",inline=False)
+    embed.add_field(name="Intelligence",value="`/sentry_pilot` `/sentry_events` `/sentry_gmrp`",inline=False)
+    embed.add_field(name="Staff intelligence",value="`/sentry_profile_set` `/sentry_event` `/sentry_note` `/sentry_notes`",inline=False)
+    embed.add_field(name="Moderation",value="`/sentry_warn` `/sentry_timeout` `/sentry_kick` `/sentry_ban` `/sentry_announce` `/sentry_modhistory`",inline=False)
+    embed.set_footer(text="Live radar = GeoFS global /map feed. Callsign tags are claimed labels, not verified identities.")
+    await interaction.response.send_message(embed=embed,ephemeral=True)
 
 @bot.tree.command(name="sentry_status",description="SENTRY system status")
-async def sentry_status(interaction:discord.Interaction): await interaction.response.send_message(respond("status"))
+async def sentry_status(interaction:discord.Interaction):
+    geo=headless_probe.status()
+    live=_radar_live(geo)
+    embed=discord.Embed(title="RAF SENTRY — SYSTEM STATUS",colour=0x65FF88 if live else 0xFFB347)
+    embed.add_field(name="Discord",value=f"ONLINE · {round(bot.latency*1000)} ms",inline=True)
+    embed.add_field(name="Global radar",value="LIVE" if live else str(geo.get("map_state",geo.get("state","?"))).upper(),inline=True)
+    embed.add_field(name="Tracks",value=str(geo.get("contacts",0)),inline=True)
+    embed.add_field(name="Snapshot users",value=str(geo.get("map_user_count",geo.get("server_user_count","?"))),inline=True)
+    embed.add_field(name="Map snapshots",value=str(geo.get("map_poll_successes",0)),inline=True)
+    embed.add_field(name="Automod",value="ON" if os.getenv("SENTRY_AUTOMOD","false").lower()=="true" else "OFF",inline=True)
+    embed.set_footer(text="Use /sentry_satellite for detailed GeoFS feed diagnostics.")
+    await interaction.response.send_message(embed=embed)
 
-@bot.tree.command(name="sentry_identify",description="Classify a callsign tag")
+@bot.tree.command(name="sentry_identify",description="Classify force tags anywhere in a callsign")
 async def sentry_identify(interaction:discord.Interaction,callsign:str):
-    d=classify_callsign(callsign); await interaction.response.send_message(f"**{discord.utils.escape_markdown(callsign[:64])}** — {d['name']} ({d['tag']}); {d['status']}. Tag classification only; identity/activity not independently verified.")
+    d=classify_callsign(callsign); await interaction.response.send_message(f"**{discord.utils.escape_markdown(callsign[:64])}** — {d['name']} ({d['tag'] or 'no recognised tag'}); {d['status']}. Tag classification only; identity/activity not independently verified.")
 
 @bot.tree.command(name="sentry_contact",description="Manually record an encounter")
 @app_commands.checks.has_permissions(manage_guild=True)
