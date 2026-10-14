@@ -2,6 +2,7 @@
 
 Country geometry is loaded from Natural Earth at runtime; split/striped GMRP
 territories can be added as custom polygons in data/mrp_territories.json.
+Runtime country overrides let staff adapt monitoring without rewriting code.
 This module is for GeoFS/GMRP roleplay monitoring only.
 """
 import json
@@ -88,6 +89,8 @@ class TerritoryEngine:
         self.country_features = {}
         self.ready = False
         self.last_error = None
+        self.runtime_additions = {}
+        self.runtime_removals = {}
 
     async def load(self):
         try:
@@ -117,9 +120,40 @@ class TerritoryEngine:
     def our_force(self):
         return str(self.config.get("our_force") or "UK").upper()
 
+    def resolve_country(self, query):
+        q = str(query or "").strip().casefold()
+        exact = [name for name in self.country_features if name.casefold() == q]
+        if exact:
+            return exact[0]
+        partial = [name for name in self.country_features if q and q in name.casefold()]
+        return partial[0] if len(partial) == 1 else None
+
+    def add_country(self, country, force=None):
+        force = (force or self.our_force).upper()
+        resolved = self.resolve_country(country)
+        if not resolved:
+            return None
+        self.runtime_additions.setdefault(force, set()).add(resolved)
+        self.runtime_removals.setdefault(force, set()).discard(resolved)
+        return resolved
+
+    def remove_country(self, country, force=None):
+        force = (force or self.our_force).upper()
+        resolved = self.resolve_country(country) or str(country).strip()
+        self.runtime_removals.setdefault(force, set()).add(resolved)
+        self.runtime_additions.setdefault(force, set()).discard(resolved)
+        return resolved
+
+    def _countries_for(self, force):
+        item = (self.config.get("territories") or {}).get(force, {})
+        countries = set(item.get("countries", []))
+        countries.update(self.runtime_additions.get(force, set()))
+        countries.difference_update(self.runtime_removals.get(force, set()))
+        return sorted(countries)
+
     def _territory_geometries(self, force):
         item = (self.config.get("territories") or {}).get(force, {})
-        for country in item.get("countries", []):
+        for country in self._countries_for(force):
             geometry = self.country_features.get(country)
             if geometry:
                 yield country, geometry
