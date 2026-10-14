@@ -43,7 +43,7 @@ class ForceRegistry(commands.Cog):
             (interaction.guild_id,geofs_id,FORCE,member.id,callsign[:64],interaction.user.id))
         self.db.commit()
         await interaction.response.send_message(
-            f"**{FORCE} FORCE ROSTER — REGISTERED**\nGeoFS ID: \`{geofs_id}\`\nMember: {member.mention}\nStatus: **STAFF-CONFIRMED ROSTER ENTRY** (not independently proven account ownership).",
+            f"**{FORCE} FORCE ROSTER — REGISTERED**\nGeoFS ID: `{geofs_id}`\nMember: {member.mention}\nStatus: **STAFF-CONFIRMED ROSTER ENTRY** (not independently proven account ownership).",
             allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="sentry_force_remove", description="Staff: remove a GeoFS ID from the force roster")
@@ -63,7 +63,7 @@ class ForceRegistry(commands.Cog):
         if not row:
             return await interaction.response.send_message("No staff-confirmed roster entry for this ID.",ephemeral=True)
         await interaction.response.send_message(
-            f"**{row[0]} — STAFF-CONFIRMED**\nGeoFS ID: \`{geofs_id.strip()}\`\nDiscord: <@{row[1]}>\nCallsign on file: {discord.utils.escape_markdown(row[2] or 'none')}\nRegistered: {row[3]} UTC\nAccount ownership not independently verified.",
+            f"**{row[0]} — STAFF-CONFIRMED**\nGeoFS ID: `{geofs_id.strip()}`\nDiscord: <@{row[1]}>\nCallsign on file: {discord.utils.escape_markdown(row[2] or 'none')}\nRegistered: {row[3]} UTC\nAccount ownership not independently verified.",
             ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="sentry_force_roster", description="View the staff-confirmed force roster")
@@ -71,7 +71,7 @@ class ForceRegistry(commands.Cog):
         if not interaction.guild_id:
             return await interaction.response.send_message("Server only.",ephemeral=True)
         rows=self.db.execute("SELECT geofs_id,discord_id,callsign FROM force_roster WHERE guild_id=? ORDER BY registered_at DESC LIMIT 30",(interaction.guild_id,)).fetchall()
-        lines=[f"\`{gid}\` · <@{did}> · {discord.utils.escape_markdown(cs or 'no callsign')}" for gid,did,cs in rows]
+        lines=[f"`{gid}` · <@{did}> · {discord.utils.escape_markdown(cs or 'no callsign')}" for gid,did,cs in rows]
         await interaction.response.send_message(f"**{FORCE} FORCE ROSTER** ({len(rows)} shown)\n"+("\n".join(lines) if lines else "No entries."),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
 async def setup(bot):
