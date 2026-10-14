@@ -1,0 +1,13 @@
+{
+  "version": "GMRP-11-10-2026",
+  "source": "Bond Lee territory map supplied by RAF command",
+  "our_force": "UK",
+  "territories": {
+    "UK": {
+      "label": "United Kingdom (RAF)",
+      "countries": ["United Kingdom", "Greenland"],
+      "custom_polygons": []
+    }
+  },
+  "notes": "Country-level ownership is intentionally conservative. The engine also supports custom polygons for split/striped territories when a future map is digitised. Update this file whenever GMRP territory ownership changes."
+}
