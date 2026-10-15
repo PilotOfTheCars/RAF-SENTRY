@@ -10,6 +10,9 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --uid 10001 sentry
 
+# sitecustomize restores a durable SQLite snapshot before bot.py imports any
+# module-level SQLite stores.
+COPY sitecustomize.py ./
 COPY bot.py ./
 COPY sentry ./sentry
 COPY data ./data
