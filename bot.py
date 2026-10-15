@@ -15,7 +15,6 @@ from sentry.storage import Store
 from sentry.headless_probe import headless_probe
 from sentry.radar_web import radar_api, radar_page
 from sentry.territory import territory_engine
-from sentry.live_routes import live_routes
 
 logging.basicConfig(level=os.getenv("SENTRY_LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("raf-sentry")
@@ -138,50 +137,6 @@ async def homepage(request):
 
 
 
-async def route_api(request):
-    ident = request.match_info["track_id"]
-    # Only publish a route for a currently observed session, not an old ID.
-    current = next((c for c in headless_probe.contacts.values()
-                    if str(c.get("id")) == ident), None)
-    if current is None:
-        return web.json_response({"error": "Track not currently observed"}, status=404)
-    from sentry.raf_identity import verified_radar_payload
-    verified_radar_payload()  # refresh the shared, bounded trail buffer
-    points = live_routes.get(ident)
-    return web.json_response({
-        "track_id": ident, "callsign": str(current.get("callsign") or "UNKNOWN")[:64],
-        "account_id": current.get("account_id"), "points": points,
-        "retention_minutes": 15, "route_type": "OBSERVED_TRAIL",
-        "destination": None, "departure": None,
-        "note": "Recent observed points, not a filed flight plan. Feed coverage may be incomplete.",
-    }, headers={"Cache-Control": "no-store"})
-
-
-@bot.tree.command(name="sentry_route", description="Show recent observed route for a live GeoFS ID or callsign")
-async def sentry_route(interaction: discord.Interaction, query: str):
-    from sentry.raf_identity import verified_radar_payload
-    verified_radar_payload()
-    q = query.strip().upper()
-    candidates = [c for c in headless_probe.contacts.values()
-                  if q in {str(c.get("id") or "").upper(), str(c.get("account_id") or "").upper()}
-                  or q in str(c.get("callsign") or "").upper()]
-    if not candidates:
-        return await interaction.response.send_message("No currently observed GeoFS track matches that query.", ephemeral=True)
-    c = candidates[0]
-    ident = str(c.get("id"))
-    pts = live_routes.get(ident)
-    e = discord.Embed(title="SENTRY — OBSERVED FLIGHT ROUTE", colour=0x61C8FF,
-        description="Recent observed route, not a confirmed flight plan or destination.")
-    e.add_field(name="Callsign", value=discord.utils.escape_markdown(str(c.get("callsign") or "UNKNOWN")[:64]))
-    e.add_field(name="GeoFS ID", value="`" + str(c.get("account_id") or "unavailable")[:64] + "`")
-    e.add_field(name="Recorded positions", value=str(len(pts)))
-    if pts:
-        e.add_field(name="First observed", value=f"{pts[0]['lat']:.4f}, {pts[0]['lon']:.4f}", inline=False)
-        e.add_field(name="Latest observed", value=f"{pts[-1]['lat']:.4f}, {pts[-1]['lon']:.4f}", inline=False)
-    e.add_field(name="Visual route", value=f"{PUBLIC_URL}/radar?track={ident}", inline=False)
-    e.set_footer(text="15-minute rolling history · incomplete feed coverage possible")
-    await interaction.response.send_message(embed=e, ephemeral=True)
-
 async def run_web():
     app = web.Application(middlewares=[security_headers])
     app.router.add_get("/", homepage)
@@ -189,7 +144,6 @@ async def run_web():
     app.router.add_get("/ready", ready)
     app.router.add_get("/radar", radar_page)
     app.router.add_get("/api/radar", radar_api)
-    app.router.add_get("/api/route/{track_id}", route_api)
     app.router.add_get("/api/territory", territory_api)
     runner = web.AppRunner(app, access_log=log)
     await runner.setup()
@@ -213,6 +167,7 @@ async def sentry_help(interaction: discord.Interaction):
     )
     embed.add_field(name="Global radar / territory", value="`/sentry_radar` `/sentry_track` `/sentry_near` `/sentry_forces` `/sentry_pilotstats` `/sentry_intrusions` `/sentry_territory` `/sentry_map` `/sentry_satellite`", inline=False)
     embed.add_field(name="RAF roster verification", value="`/raf_register` `/raf_approve` `/raf_add` `/raf_remove` `/raf_lookup` `/raf_roster` `/raf_pending`", inline=False)
+    embed.add_field(name="Operational briefings", value="`/sentry_sitrep` `/sentry_sector` `/sentry_force_compare` `/sentry_airspace_alert`", inline=False)
     embed.add_field(name="Live search / proximity", value="`/sentry_search` `/sentry_search_keyword` `/sentry_pilot_near_pilot` `/sentry_pilot_near_airport` `/sentry_formation`", inline=False)
     embed.add_field(name="Pilot identity", value="`/sentry_link_geofs` `/sentry_verify_link` `/sentry_unlink_geofs` `/sentry_user_info`", inline=False)
     embed.add_field(name="RAF patrols", value="`/sentry_patrol_start` `/sentry_patrol_end` `/sentry_patrol_stats` `/sentry_patrol_leaderboard` `/sentry_patrollers`", inline=False)
@@ -286,7 +241,7 @@ async def on_app_command_error(interaction, error):
 async def setup_hook():
     extensions = (
         "sentry.moderation", "sentry.intelligence", "sentry.automod", "sentry.radar",
-        "sentry.operations", "sentry.admin_ops", "sentry.force_registry", "sentry.raf_identity",
+        "sentry.operations", "sentry.briefings", "sentry.admin_ops", "sentry.force_registry", "sentry.raf_identity",
     )
     for extension in extensions:
         try:
