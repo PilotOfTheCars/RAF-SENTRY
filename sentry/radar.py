@@ -16,6 +16,7 @@ PUBLIC_URL = os.getenv("SENTRY_PUBLIC_URL", "https://raf-sentry.onrender.com").r
 ALERT_CHANNEL_ID = int(os.getenv("SENTRY_ALERT_CHANNEL_ID", "0") or 0)
 STORE = Store(os.getenv("SENTRY_DB_PATH", "./sentry.sqlite3"))
 ESCALATION_LEVELS = (10, 25, 50, 100, 200)
+SCRAMBLE_PING_COOLDOWN_SECONDS = 900  # maximum one @everyone ping per 15 minutes
 
 
 def _ft(value):
@@ -161,6 +162,7 @@ class Radar(commands.Cog):
         self.last_samples = {}
         self.last_positions = {}
         self.active_intrusions = {}
+        self.last_everyone_ping = 0.0
         self.presence_loop.start()
         self.monitor_loop.start()
 
@@ -206,7 +208,17 @@ class Radar(commands.Cog):
         embed.add_field(name="Track", value=f"`{float(co[0]):.5f}, {float(co[1]):.5f}`", inline=True)
         embed.add_field(name="Incident", value=f"#{intrusion_id}", inline=True)
         embed.set_footer(text=f"Territory map {territory_engine.version} · claimed tags are unverified")
-        await channel.send(embed=embed, view=RadarLinks(), allowed_mentions=discord.AllowedMentions.none())
+        # Ping once on first entry, never on escalation; rate-limit globally.
+        # A force tag is only a claimed GMRP affiliation, not verified identity.
+        now = time.monotonic()
+        ping = (not escalation and now - self.last_everyone_ping >= SCRAMBLE_PING_COOLDOWN_SECONDS)
+        if ping:
+            self.last_everyone_ping = now
+        await channel.send(
+            content="@everyone RAF SCRAMBLE — recognised foreign GMRP traffic in RAF territory" if ping else None,
+            embed=embed, view=RadarLinks(),
+            allowed_mentions=discord.AllowedMentions(everyone=ping, users=False, roles=False, replied_user=False),
+        )
 
     async def _send_exit(self, contact, active):
         channel = await self._alert_channel()
