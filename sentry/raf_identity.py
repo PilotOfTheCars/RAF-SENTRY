@@ -12,7 +12,6 @@ import sentry.radar as radar
 import sentry.radar_web as radar_web
 from sentry.radar_persistence import RadarPersistence
 from sentry.radar_intelligence import analyze
-from sentry.live_routes import live_routes
 from sentry.persistence import persistence
 
 _BASE_RADAR_PAYLOAD = radar_web.radar_payload
@@ -61,10 +60,6 @@ def verified_radar_payload():
     payload["counts"] = counts
     payload["raf_roster_verification"] = True
     payload["intelligence"] = analyze(payload.get("contacts", []))
-    live_routes.update(headless_probe.contacts.values())
-    for contact in payload.get("contacts", []):
-        contact["observed_route_points"] = len(live_routes.get(contact.get("id")))
-    payload["route_retention_minutes"] = 15
     payload["database_persistence"] = persistence.status()
     return payload
 
