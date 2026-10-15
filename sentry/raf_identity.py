@@ -3,6 +3,8 @@
 A [UK] callsign by itself remains a claimed MRP force tag. Only a GeoFS account
 ID present in the RAF roster is rendered/filtered as verified RAF traffic.
 """
+import sys
+
 from sentry.force_registry import is_verified_raf
 from sentry.headless_probe import headless_probe
 from sentry.registry import classify_callsign
@@ -11,6 +13,7 @@ import sentry.radar_web as radar_web
 from sentry.radar_persistence import RadarPersistence
 from sentry.radar_intelligence import analyze
 from sentry.live_routes import live_routes
+from sentry.persistence import persistence
 
 _BASE_RADAR_PAYLOAD = radar_web.radar_payload
 
@@ -62,6 +65,7 @@ def verified_radar_payload():
     for contact in payload.get("contacts", []):
         contact["observed_route_points"] = len(live_routes.get(contact.get("id")))
     payload["route_retention_minutes"] = 15
+    payload["database_persistence"] = persistence.status()
     return payload
 
 
@@ -72,3 +76,12 @@ async def setup(bot):
     radar_web.radar_payload = verified_radar_payload
     # Reduce SQLite churn from ~1000-contact world snapshots on small deployments.
     await bot.add_cog(RadarPersistence(bot))
+    # Start periodic durable snapshots after all stores have opened the restored DB.
+    await persistence.start()
+
+    # bot.py's existing health/readiness function resolves this global at request
+    # time. Replace it with the real persistence manager state without exposing
+    # endpoint/keys/secrets.
+    main_module = sys.modules.get("__main__")
+    if main_module is not None and hasattr(main_module, "_persistent_db_configured"):
+        main_module._persistent_db_configured = lambda: persistence.configured
