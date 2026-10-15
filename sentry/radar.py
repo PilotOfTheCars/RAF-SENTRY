@@ -418,6 +418,21 @@ class Radar(commands.Cog):
         embed.set_footer(text="Update data/mrp_territories.json whenever the official GMRP territory map changes.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
+    @app_commands.command(name="sentry_territories", description="List RAF countries from the current GMRP geofence")
+    async def territories(self, interaction: discord.Interaction):
+        if not territory_engine.ready:
+            return await interaction.response.send_message("Territory data is not ready.", ephemeral=True)
+        countries = territory_engine._countries_for(territory_engine.our_force)
+        if not countries:
+            return await interaction.response.send_message("No RAF countries identified.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        for offset in range(0, len(countries), 35):
+            section = countries[offset:offset + 35]
+            message = "**RAF TERRITORIES** (" + str(len(countries)) + " countries)\n"
+            message += "\n".join(str(offset + i + 1) + ". " + discord.utils.escape_markdown(name) for i, name in enumerate(section))
+            message += "\n*Inferred from approximate GMRP map shading; national borders used.*"
+            await interaction.followup.send(message[:1900], ephemeral=True)
+
     @app_commands.command(name="sentry_near", description="Find live GeoFS aircraft near coordinates")
     async def near(self, interaction: discord.Interaction, latitude: float, longitude: float, radius_nm: app_commands.Range[float, 1, 1000] = 100.0, mrp_only: bool = False):
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180): return await interaction.response.send_message("Invalid latitude/longitude.", ephemeral=True)
