@@ -9,6 +9,7 @@ from sentry.registry import classify_callsign
 import sentry.radar as radar
 import sentry.radar_web as radar_web
 from sentry.radar_persistence import RadarPersistence
+from sentry.radar_intelligence import analyze
 
 _BASE_RADAR_PAYLOAD = radar_web.radar_payload
 
@@ -55,6 +56,7 @@ def verified_radar_payload():
             counts["UNKNOWN"] += 1
     payload["counts"] = counts
     payload["raf_roster_verification"] = True
+    payload["intelligence"] = analyze(payload.get("contacts", []))
     return payload
 
 
