@@ -92,6 +92,7 @@ class TerritoryEngine:
         self.warnings = []
         self.runtime_additions = {}
         self.runtime_removals = {}
+        self.snapped_countries = {}
 
     async def load(self):
         try:
@@ -110,6 +111,10 @@ class TerritoryEngine:
                 if name:
                     self.country_features[str(name)] = feature.get("geometry")
 
+            self.snapped_countries = {}
+            for force, item in self.config.get("territories", {}).items():
+                if item.get("snap_raster_to_countries"):
+                    self.snapped_countries[force] = self._infer_shaded_countries(item)
             self.warnings = []
             for force, item in self.config.get("territories", {}).items():
                 for country in item.get("countries", []):
@@ -152,6 +157,7 @@ class TerritoryEngine:
             "warnings": list(self.warnings),
             "source": self.config.get("source"),
             "source_type": self.config.get("source_type"),
+            "snapped_countries": {k: sorted(v) for k, v in self.snapped_countries.items()},
         }
 
     def resolve_country(self, query):
@@ -178,9 +184,52 @@ class TerritoryEngine:
         self.runtime_additions.setdefault(force, set()).discard(resolved)
         return resolved
 
+    def _infer_shaded_countries(self, item):
+        """Interpret approximate raster shading as WHOLE countries.
+
+        Sample actual land inside each country, rather than checking a country's
+        bounding-box centre (which can be at sea). This is an approximation to
+        the source map, not a diplomatic authority.
+        """
+        raw = [{"type": "Polygon", "coordinates": [p]}
+               for p in item.get("custom_polygons", []) if len(p) >= 3]
+        selected = set()
+        for name, geometry in self.country_features.items():
+            typ = geometry.get("type")
+            polys = ([geometry.get("coordinates", [])] if typ == "Polygon"
+                     else geometry.get("coordinates", []) if typ == "MultiPolygon" else [])
+            hits = total = 0
+            for poly in polys:
+                if not poly or not poly[0]:
+                    continue
+                ring = poly[0]
+                west, east = min(v[0] for v in ring), max(v[0] for v in ring)
+                south, north = min(v[1] for v in ring), max(v[1] for v in ring)
+                if east - west > 180:  # dateline-spanning polygon
+                    continue
+                for ix in range(1, 12):
+                    lon = west + (east - west) * ix / 12
+                    for iy in range(1, 12):
+                        lat = south + (north - south) * iy / 12
+                        if not _inside_polygon(lon, lat, poly):
+                            continue
+                        total += 1
+                        if any(_inside_geometry(lon, lat, shade) for shade in raw):
+                            hits += 1
+                # For small islands missed by the grid, test polygon vertices.
+                if total == 0:
+                    for vertex in ring[::max(1, len(ring) // 15)]:
+                        total += 1
+                        if any(_inside_geometry(vertex[0], vertex[1], shade) for shade in raw):
+                            hits += 1
+            if total and hits / total >= 0.35:
+                selected.add(name)
+        return selected
+
     def _countries_for(self, force):
         item = (self.config.get("territories") or {}).get(force, {})
         countries = set(item.get("countries", []))
+        countries.update(self.snapped_countries.get(force, set()))
         countries.update(self.runtime_additions.get(force, set()))
         countries.difference_update(self.runtime_removals.get(force, set()))
         return sorted(countries)
@@ -191,9 +240,10 @@ class TerritoryEngine:
             geometry = self.country_features.get(country)
             if geometry:
                 yield country, geometry
-        for i, polygon in enumerate(item.get("custom_polygons", []), 1):
-            geometry = {"type": "Polygon", "coordinates": [polygon]}
-            yield f"custom-{i}", geometry
+        if not item.get("snap_raster_to_countries"):
+            for i, polygon in enumerate(item.get("custom_polygons", []), 1):
+                geometry = {"type": "Polygon", "coordinates": [polygon]}
+                yield f"custom-{i}", geometry
 
     def locate(self, lat, lon, force=None):
         force = (force or self.our_force).upper()
