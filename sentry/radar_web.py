@@ -149,12 +149,25 @@ const borderPane=map.createPane('borderPane');borderPane.style.zIndex=430;border
 const seaPane=map.createPane('seaPane');seaPane.style.zIndex=420;seaPane.style.pointerEvents='none';
 const radarPane=map.createPane('radarPane');radarPane.style.zIndex=650;
 const landBorders=L.layerGroup().addTo(map),coastlines=L.layerGroup().addTo(map),airportLayer=L.layerGroup();
+const rafTerritories=L.layerGroup().addTo(map);
+async function loadRafTerritories(){
+ try{
+  const r=await fetch('/api/territory',{cache:'no-store'});
+  if(!r.ok)throw Error('territory API HTTP '+r.status);
+  const geo=await r.json();
+  rafTerritories.clearLayers();
+  L.geoJSON(geo,{interactive:true,style:{color:'#61c8ff',weight:2,opacity:.95,fillColor:'#3b9dd6',fillOpacity:.18},
+   onEachFeature:(f,l)=>l.bindPopup('<b>RAF TERRITORY</b><br>'+String(f.properties?.zone||'Sector').replace(/[&<>]/g,'')+'<br>Approximate GMRP map boundaries')
+  }).addTo(rafTerritories);
+ }catch(e){console.warn('RAF territory overlay unavailable',e)}
+}
+loadRafTerritories();
 const territorialSea=L.tileLayer.wms('https://geo.vliz.be/geoserver/MarineRegions/wms',{layers:'MarineRegions:eez_12nm',format:'image/png',transparent:true,version:'1.1.1',opacity:.4,pane:'seaPane',attribution:'Marine Regions / VLIZ — Territorial Seas (12 NM)'});
 
 async function loadGeoJSON(url,target,style){try{const r=await fetch(url,{cache:'force-cache'});if(!r.ok)throw Error(`HTTP ${r.status}`);L.geoJSON(await r.json(),{pane:'borderPane',interactive:false,style}).addTo(target)}catch(e){console.warn('Boundary overlay failed:',e)}}
 if(!lowMemory)loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_0_boundary_lines_land.geojson',landBorders,{color:'#56e676',weight:1.05,opacity:.78});
 if(!lowMemory)loadGeoJSON('https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_coastline.geojson',coastlines,{color:'#d7f7df',weight:.7,opacity:.58});
-L.control.layers({'Satellite':satellite,'Tactical dark':tactical,'OpenStreetMap':street},{'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea,'Airport ICAO labels':airportLayer},{collapsed:true,position:'topright'}).addTo(map);
+L.control.layers({'Satellite':satellite,'Tactical dark':tactical,'OpenStreetMap':street},{'RAF territories':rafTerritories,'Land borders':landBorders,'Coastline':coastlines,'Territorial sea (12 NM)':territorialSea,'Airport ICAO labels':airportLayer},{collapsed:true,position:'topright'}).addTo(map);
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cssCat=c=>({RAF:'raf',HOSTILE:'hostile',RECOGNISED:'recognised',UNKNOWN:'unknown'}[c]||'unknown');
