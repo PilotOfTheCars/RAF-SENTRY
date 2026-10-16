@@ -21,7 +21,7 @@ class ChatIntelTests(unittest.TestCase):
         self.assertTrue(result["is_operational"])
 
     def test_atc_classification(self):
-        result = classify_message("CIVBOT", "Tower cleared takeoff runway 22, climb 5000")
+        result = classify_message("CIVBOT", "Tower cleared runway 22")
         self.assertEqual(result["category"], "ATC")
 
     def test_bot_only_gate_defaults_closed(self):
