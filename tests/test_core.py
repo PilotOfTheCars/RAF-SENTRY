@@ -35,7 +35,8 @@ class CoreTests(unittest.TestCase):
         data = json.loads(Path("data/mrp_territories.json").read_text("utf-8"))
         self.assertEqual(data["our_force"], "UK")
         self.assertIn("UK", data["territories"])
-        self.assertEqual(data["coverage_status"], "RASTER_DIGITISED_FULL_RAF_COLOR")
+        self.assertEqual(data["coverage_status"], "COUNTRY_SNAPPED_FROM_APPROXIMATE_GMRP_RASTER")
+        self.assertTrue(data["territories"]["UK"].get("snap_raster_to_countries"))
         polygons = data["territories"]["UK"]["custom_polygons"]
         self.assertGreaterEqual(len(polygons), 40)
         self.assertEqual(data["digitisation"]["polygon_count"], len(polygons))
