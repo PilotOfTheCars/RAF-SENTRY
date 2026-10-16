@@ -100,3 +100,42 @@ def bot_profile(bot_id, max_scan=10000):
         "categories": categories.most_common(10),
         "truncated": total >= max_scan,
     }
+
+
+def recent_gaps(limit=20):
+    """Return recent source-message ranges that SENTRY could not collect."""
+    limit = min(max(int(limit or 20), 1), 100)
+    if chat_archive.mode == "postgres":
+        from psycopg.rows import dict_row
+        with chat_archive._pg() as conn:
+            chat_archive._ensure_pg(conn)
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    "SELECT id,source_label,missing_from,missing_to,detected_at FROM sentry_chat_gaps ORDER BY id DESC LIMIT %s",
+                    (limit,),
+                )
+                return [
+                    {k: (str(v) if k == "detected_at" else v) for k, v in row.items()}
+                    for row in cur.fetchall()
+                ]
+    rows = chat_archive._sqlite.execute(
+        "SELECT id,source_label,missing_from,missing_to,detected_at FROM sentry_chat_gaps ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def storage_diagnostics():
+    """Return DB size diagnostics without exposing connection details."""
+    if chat_archive.mode == "postgres":
+        with chat_archive._pg() as conn:
+            chat_archive._ensure_pg(conn)
+            db_bytes = int(conn.execute("SELECT pg_database_size(current_database())").fetchone()[0] or 0)
+            chat_bytes = int(conn.execute("SELECT pg_total_relation_size('sentry_chat_messages')").fetchone()[0] or 0)
+            return {"storage": "postgres", "database_bytes": db_bytes, "chat_table_bytes": chat_bytes}
+    try:
+        page_count = int(chat_archive._sqlite.execute("PRAGMA page_count").fetchone()[0] or 0)
+        page_size = int(chat_archive._sqlite.execute("PRAGMA page_size").fetchone()[0] or 0)
+        return {"storage": "sqlite", "database_bytes": page_count * page_size, "chat_table_bytes": None}
+    except Exception:
+        return {"storage": "sqlite", "database_bytes": None, "chat_table_bytes": None}
