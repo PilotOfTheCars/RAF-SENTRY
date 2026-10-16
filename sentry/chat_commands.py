@@ -6,6 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from sentry.chat_store import chat_archive
+from sentry.chat_query import bot_profile, search_mrp
 
 
 def _clip(value, n):
@@ -23,8 +24,7 @@ def _render(rows, title):
             f"`#{row.get('id')}` **{_clip(row.get('callsign'), 36)}**{tag} "
             f"`{_clip(row.get('category'), 12)}` `{_clip(ident, 18)}` — {_clip(row.get('message'), 170)}"
         )
-    text = "\n".join(lines)
-    return text[:1950]
+    return "\n".join(lines)[:1950]
 
 
 class ChatCommands(commands.Cog):
@@ -50,6 +50,23 @@ class ChatCommands(commands.Cog):
         await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "bot_history", bot_id)
         await interaction.followup.send(_render(rows, f"**SENTRY BOT HISTORY — `{discord.utils.escape_markdown(bot_id[:80])}`**"), ephemeral=True)
 
+    @app_commands.command(name="sentry_chat_profile", description="Staff: aggregate a simulation bot's archived chat history")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def profile(self, interaction: discord.Interaction, bot_id: str):
+        await interaction.response.defer(ephemeral=True)
+        p = await asyncio.to_thread(bot_profile, bot_id)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "bot_profile", bot_id)
+        callsigns = ", ".join(f"{_clip(name,28)} ({count})" for name, count in p["callsigns"][:6]) or "none"
+        tags = ", ".join(f"{_clip(name,12)} ({count})" for name, count in p["tags"][:6]) or "none"
+        cats = ", ".join(f"{_clip(name,16)} ({count})" for name, count in p["categories"][:6]) or "none"
+        await interaction.followup.send(
+            f"**SENTRY BOT CHAT PROFILE — `{discord.utils.escape_markdown(bot_id[:80])}`**\n"
+            f"Messages scanned: **{p['messages_scanned']:,}**{'+' if p['truncated'] else ''}\n"
+            f"First archived: `{p['first_seen'] or 'none'}`\nLast archived: `{p['last_seen'] or 'none'}`\n"
+            f"Callsigns: {callsigns}\nMRP tags: {tags}\nCategories: {cats}",
+            ephemeral=True,
+        )
+
     @app_commands.command(name="sentry_chat_callsign", description="Staff: archived messages matching a callsign")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def callsign(self, interaction: discord.Interaction, callsign: str, limit: app_commands.Range[int, 1, 50] = 25):
@@ -62,9 +79,7 @@ class ChatCommands(commands.Cog):
     @app_commands.checks.has_permissions(manage_guild=True)
     async def mrp(self, interaction: discord.Interaction, force_tag: str = "", limit: app_commands.Range[int, 1, 50] = 25):
         await interaction.response.defer(ephemeral=True)
-        rows = await self._search(force_tag=force_tag, operational=False, limit=limit)
-        if not force_tag:
-            rows = [row for row in rows if row.get("mrp_tag")][:limit]
+        rows = await asyncio.to_thread(search_mrp, force_tag, limit, None)
         await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "mrp", force_tag)
         label = force_tag.upper().strip("[]") if force_tag else "ALL TAGS"
         await interaction.followup.send(_render(rows, f"**SENTRY MRP CHAT — {discord.utils.escape_markdown(label[:32])}**"), ephemeral=True)
