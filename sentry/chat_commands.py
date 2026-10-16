@@ -1,12 +1,15 @@
 """Staff-only Discord commands for RAF SENTRY bot-simulation chat intelligence."""
 import asyncio
+import os
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from sentry.chat_store import chat_archive
-from sentry.chat_query import bot_profile, search_mrp
+from sentry.chat_query import bot_profile, recent_gaps, search_mrp, storage_diagnostics
+
+PUBLIC_URL = os.getenv("SENTRY_PUBLIC_URL", "https://raf-sentry.onrender.com").rstrip("/")
 
 
 def _clip(value, n):
@@ -25,6 +28,17 @@ def _render(rows, title):
             f"`{_clip(row.get('category'), 12)}` `{_clip(ident, 18)}` — {_clip(row.get('message'), 170)}"
         )
     return "\n".join(lines)[:1950]
+
+
+def _bytes(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return "?"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
 
 
 class ChatCommands(commands.Cog):
@@ -108,16 +122,45 @@ class ChatCommands(commands.Cog):
         await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "context", str(message_id))
         await interaction.followup.send(_render(rows, f"**SENTRY CHAT CONTEXT — #{message_id}**"), ephemeral=True)
 
+    @app_commands.command(name="sentry_chat_gaps", description="Staff: show detected gaps in the GeoFS bot-chat feed")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def gaps(self, interaction: discord.Interaction, limit: app_commands.Range[int, 1, 30] = 10):
+        await interaction.response.defer(ephemeral=True)
+        rows = await asyncio.to_thread(recent_gaps, limit)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "collection_gaps")
+        if not rows:
+            text = "**SENTRY CHAT COLLECTION GAPS**\nNo detected message-ID gaps."
+        else:
+            lines = ["**SENTRY CHAT COLLECTION GAPS**"]
+            for row in rows:
+                missing = int(row["missing_to"]) - int(row["missing_from"]) + 1
+                lines.append(f"`{row['missing_from']}–{row['missing_to']}` · {missing:,} message ID(s) · {row['detected_at']}")
+            text = "\n".join(lines)[:1950]
+        await interaction.followup.send(text, ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_web", description="Staff: open the SENTRY Chat Intelligence console")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def web_console(self, interaction: discord.Interaction):
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "web_link")
+        await interaction.response.send_message(
+            f"**SENTRY CHAT INTELLIGENCE**\n{PUBLIC_URL}/radar/chat\nThe web console requires the separate RAF staff web login.",
+            ephemeral=True,
+        )
+
     @app_commands.command(name="sentry_chat_stats", description="Staff: bot-simulation chat archive status")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def stats(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
-        s = await asyncio.to_thread(chat_archive.stats)
+        s, storage = await asyncio.gather(
+            asyncio.to_thread(chat_archive.stats),
+            asyncio.to_thread(storage_diagnostics),
+        )
         await interaction.followup.send(
             "**SENTRY CHAT INTELLIGENCE**\n"
             f"Enabled: **{s.get('enabled')}** · bot-only mode: **{s.get('bot_only_mode')}** · storage: **{s.get('storage')}**\n"
             f"Messages: **{s.get('messages', 0):,}** · last 24h: **{s.get('last_24h', 0):,}** · MRP: **{s.get('mrp_messages', 0):,}**\n"
             f"Operational: **{s.get('operational_messages', 0):,}** · combat: **{s.get('combat_messages', 0):,}** · detected collection gaps: **{s.get('collection_gaps', 0):,}**\n"
+            f"DB size: **{_bytes(storage.get('database_bytes'))}** · chat table: **{_bytes(storage.get('chat_table_bytes'))}**\n"
             f"Last source message ID: `{s.get('last_source_msg_id')}` · error: `{s.get('last_error') or 'none'}`",
             ephemeral=True,
         )
