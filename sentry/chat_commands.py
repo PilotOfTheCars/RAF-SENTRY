@@ -1,0 +1,112 @@
+"""Staff-only Discord commands for RAF SENTRY bot-simulation chat intelligence."""
+import asyncio
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from sentry.chat_store import chat_archive
+
+
+def _clip(value, n):
+    return discord.utils.escape_markdown(str(value or "")[:n])
+
+
+def _render(rows, title):
+    if not rows:
+        return title + "\nNo matching archived bot messages."
+    lines = [title]
+    for row in rows[:18]:
+        tag = f" [{_clip(row.get('mrp_tag'), 20)}]" if row.get("mrp_tag") else ""
+        ident = row.get("bot_account_id") or row.get("bot_uid") or "?"
+        lines.append(
+            f"`#{row.get('id')}` **{_clip(row.get('callsign'), 36)}**{tag} "
+            f"`{_clip(row.get('category'), 12)}` `{_clip(ident, 18)}` — {_clip(row.get('message'), 170)}"
+        )
+    text = "\n".join(lines)
+    return text[:1950]
+
+
+class ChatCommands(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def _search(self, **kwargs):
+        return await asyncio.to_thread(chat_archive.search, **kwargs)
+
+    @app_commands.command(name="sentry_chat_search", description="Staff: search the bot-simulation chat archive")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def search(self, interaction: discord.Interaction, query: str, limit: app_commands.Range[int, 1, 50] = 20):
+        await interaction.response.defer(ephemeral=True)
+        rows = await self._search(query=query, limit=limit)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "search", query)
+        await interaction.followup.send(_render(rows, f"**SENTRY CHAT SEARCH — {discord.utils.escape_markdown(query[:80])}**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_user", description="Staff: complete archived history for a simulation bot ID")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def user(self, interaction: discord.Interaction, bot_id: str, limit: app_commands.Range[int, 1, 50] = 25):
+        await interaction.response.defer(ephemeral=True)
+        rows = await self._search(bot_id=bot_id, limit=limit)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "bot_history", bot_id)
+        await interaction.followup.send(_render(rows, f"**SENTRY BOT HISTORY — `{discord.utils.escape_markdown(bot_id[:80])}`**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_callsign", description="Staff: archived messages matching a callsign")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def callsign(self, interaction: discord.Interaction, callsign: str, limit: app_commands.Range[int, 1, 50] = 25):
+        await interaction.response.defer(ephemeral=True)
+        rows = await self._search(callsign=callsign, limit=limit)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "callsign", callsign)
+        await interaction.followup.send(_render(rows, f"**SENTRY CALLSIGN CHAT — {discord.utils.escape_markdown(callsign[:64])}**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_mrp", description="Staff: archived MRP-tagged simulation chat")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def mrp(self, interaction: discord.Interaction, force_tag: str = "", limit: app_commands.Range[int, 1, 50] = 25):
+        await interaction.response.defer(ephemeral=True)
+        rows = await self._search(force_tag=force_tag, operational=False, limit=limit)
+        if not force_tag:
+            rows = [row for row in rows if row.get("mrp_tag")][:limit]
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "mrp", force_tag)
+        label = force_tag.upper().strip("[]") if force_tag else "ALL TAGS"
+        await interaction.followup.send(_render(rows, f"**SENTRY MRP CHAT — {discord.utils.escape_markdown(label[:32])}**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_ops", description="Staff: likely combat/operational/code-format bot messages")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def ops(self, interaction: discord.Interaction, limit: app_commands.Range[int, 1, 50] = 25):
+        await interaction.response.defer(ephemeral=True)
+        rows = await self._search(operational=True, limit=limit)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "operational")
+        await interaction.followup.send(_render(rows, "**SENTRY OPERATIONAL/CODE CHAT**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_combat", description="Staff: likely dogfight/combat simulation messages")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def combat(self, interaction: discord.Interaction, limit: app_commands.Range[int, 1, 50] = 25):
+        await interaction.response.defer(ephemeral=True)
+        rows = await self._search(category="COMBAT", limit=limit)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "combat")
+        await interaction.followup.send(_render(rows, "**SENTRY COMBAT CHAT**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_context", description="Staff: show messages surrounding an archived message")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def context(self, interaction: discord.Interaction, message_id: int, radius: app_commands.Range[int, 1, 12] = 5):
+        await interaction.response.defer(ephemeral=True)
+        rows = await asyncio.to_thread(chat_archive.context, message_id, radius)
+        await asyncio.to_thread(chat_archive.audit, f"discord:{interaction.user.id}", "context", str(message_id))
+        await interaction.followup.send(_render(rows, f"**SENTRY CHAT CONTEXT — #{message_id}**"), ephemeral=True)
+
+    @app_commands.command(name="sentry_chat_stats", description="Staff: bot-simulation chat archive status")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def stats(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        s = await asyncio.to_thread(chat_archive.stats)
+        await interaction.followup.send(
+            "**SENTRY CHAT INTELLIGENCE**\n"
+            f"Enabled: **{s.get('enabled')}** · bot-only mode: **{s.get('bot_only_mode')}** · storage: **{s.get('storage')}**\n"
+            f"Messages: **{s.get('messages', 0):,}** · last 24h: **{s.get('last_24h', 0):,}** · MRP: **{s.get('mrp_messages', 0):,}**\n"
+            f"Operational: **{s.get('operational_messages', 0):,}** · combat: **{s.get('combat_messages', 0):,}** · detected collection gaps: **{s.get('collection_gaps', 0):,}**\n"
+            f"Last source message ID: `{s.get('last_source_msg_id')}` · error: `{s.get('last_error') or 'none'}`",
+            ephemeral=True,
+        )
+
+
+async def setup(bot):
+    await bot.add_cog(ChatCommands(bot))
