@@ -15,6 +15,8 @@ from sentry.storage import Store
 from sentry.headless_probe import headless_probe
 from sentry.radar_web import radar_api, radar_page
 from sentry.territory import territory_engine
+from sentry.chat_store import chat_archive
+from sentry.chat_web import chat_api, chat_context_api, chat_export_csv, chat_page
 
 logging.basicConfig(level=os.getenv("SENTRY_LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("raf-sentry")
@@ -71,6 +73,7 @@ async def security_headers(request, handler):
 async def health(request):
     geo = headless_probe.status()
     ready, checks, _ = _readiness()
+    chat = await asyncio.to_thread(chat_archive.stats)
     payload = {
         "service": "RAF SENTRY",
         "ready": ready,
@@ -80,7 +83,7 @@ async def health(request):
         "discord_modules": [
             "core", "moderation", "intelligence", "automod", "global_radar",
             "operations", "training", "patrols", "weather", "watchlists",
-            "territory_admin", "analytics", "raf_roster", "raf_identity",
+            "territory_admin", "analytics", "raf_roster", "raf_identity", "chat_intelligence",
         ],
         "automod": os.getenv("SENTRY_AUTOMOD", "false").lower() == "true",
         "live_geofs_radar": _radar_live(geo),
@@ -89,6 +92,9 @@ async def health(request):
         "radar_page": "/radar",
         "radar_api": "/api/radar",
         "territory_api": "/api/territory",
+        "chat_page": "/radar/chat",
+        "chat_api": "/api/chatlog",
+        "chat_intelligence": chat,
         "territory_ready": territory_engine.ready,
         "territory_map_version": territory_engine.version,
         "territory_coverage_status": territory_engine.coverage_status,
@@ -112,6 +118,8 @@ async def ready(request):
         "territory_map_version": territory_engine.version,
         "territory_coverage_status": territory_engine.coverage_status,
         "persistent_database_configured": _persistent_db_configured(),
+        "chat_enabled": chat_archive.enabled,
+        "chat_storage": chat_archive.mode,
     }, status=200 if ok else 503)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -133,8 +141,8 @@ async def homepage(request):
         "radar": "/radar",
         "radar_api": "/api/radar",
         "territory_api": "/api/territory",
+        "staff_chat_intelligence": "/radar/chat",
     })
-
 
 
 async def run_web():
@@ -143,8 +151,13 @@ async def run_web():
     app.router.add_get("/health", health)
     app.router.add_get("/ready", ready)
     app.router.add_get("/radar", radar_page)
+    app.router.add_get("/radar/chat", chat_page)
+    app.router.add_get("/chatlog", chat_page)
     app.router.add_get("/api/radar", radar_api)
     app.router.add_get("/api/territory", territory_api)
+    app.router.add_get("/api/chatlog", chat_api)
+    app.router.add_get("/api/chatlog/context/{message_id}", chat_context_api)
+    app.router.add_get("/api/chatlog/export.csv", chat_export_csv)
     runner = web.AppRunner(app, access_log=log)
     await runner.setup()
     port = int(os.getenv("PORT", "10000"))
@@ -165,7 +178,8 @@ async def sentry_help(interaction: discord.Interaction):
         colour=0x65FF88,
         description="Surveillance, Engagement & Network Tracking and Reconnaissance System\nOne bot for worldwide GeoFS radar, MRP intelligence, RAF operations, training, administration and alerts.",
     )
-    embed.add_field(name="Global radar / territory", value="`/sentry_radar` `/sentry_track` `/sentry_near` `/sentry_forces` `/sentry_pilotstats` `/sentry_intrusions` `/sentry_territory` `/sentry_map` `/sentry_satellite`", inline=False)
+    embed.add_field(name="Global radar / territory", value="`/sentry_radar` `/sentry_track` `/sentry_near` `/sentry_forces` `/sentry_pilotstats` `/sentry_intrusions` `/sentry_territory` `/sentry_territories` `/sentry_map` `/sentry_satellite`", inline=False)
+    embed.add_field(name="Chat intelligence", value="`/sentry_chat_search` `/sentry_chat_user` `/sentry_chat_callsign` `/sentry_chat_mrp` `/sentry_chat_ops` `/sentry_chat_combat` `/sentry_chat_context` `/sentry_chat_stats`", inline=False)
     embed.add_field(name="RAF roster verification", value="`/raf_register` `/raf_approve` `/raf_add` `/raf_remove` `/raf_lookup` `/raf_roster` `/raf_pending`", inline=False)
     embed.add_field(name="Operational briefings", value="`/sentry_sitrep` `/sentry_sector` `/sentry_force_compare` `/sentry_airspace_alert`", inline=False)
     embed.add_field(name="Live search / proximity", value="`/sentry_search` `/sentry_search_keyword` `/sentry_pilot_near_pilot` `/sentry_pilot_near_airport` `/sentry_formation`", inline=False)
@@ -186,6 +200,7 @@ async def sentry_help(interaction: discord.Interaction):
 async def sentry_status(interaction: discord.Interaction):
     geo = headless_probe.status()
     live = _radar_live(geo)
+    chat = await asyncio.to_thread(chat_archive.stats)
     embed = discord.Embed(title="RAF SENTRY — SYSTEM STATUS", colour=0x65FF88 if live else 0xFFB347)
     embed.add_field(name="Discord", value=f"ONLINE · {round(bot.latency * 1000)} ms", inline=True)
     embed.add_field(name="Global radar", value="LIVE" if live else str(geo.get("map_state", geo.get("state", "?"))).upper(), inline=True)
@@ -193,6 +208,7 @@ async def sentry_status(interaction: discord.Interaction):
     embed.add_field(name="Snapshot users", value=str(geo.get("map_user_count", geo.get("server_user_count", "?"))), inline=True)
     embed.add_field(name="Territory", value="READY" if territory_engine.ready else "DEGRADED", inline=True)
     embed.add_field(name="Coverage", value=territory_engine.coverage_status, inline=True)
+    embed.add_field(name="Chat archive", value=f"{'ON' if chat.get('enabled') else 'OFF'} · {chat.get('storage')} · {chat.get('messages', 0):,} msgs", inline=True)
     embed.add_field(name="Alert channel", value="CONFIGURED" if ALERT_CHANNEL_ID else "NOT SET", inline=True)
     embed.add_field(name="History DB", value="PERSISTENT" if _persistent_db_configured() else "EPHEMERAL", inline=True)
     embed.set_footer(text="Use /sentry_satellite for GeoFS diagnostics and /ready for public-service readiness.")
@@ -242,6 +258,7 @@ async def setup_hook():
     extensions = (
         "sentry.moderation", "sentry.intelligence", "sentry.automod", "sentry.radar",
         "sentry.operations", "sentry.briefings", "sentry.admin_ops", "sentry.force_registry", "sentry.raf_identity",
+        "sentry.chat_commands",
     )
     for extension in extensions:
         try:
