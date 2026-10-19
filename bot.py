@@ -14,6 +14,7 @@ from sentry.registry import classify_callsign
 from sentry.storage import Store
 from sentry.headless_probe import headless_probe
 from sentry.radar_web import radar_api, radar_page
+from sentry.intel_web import intelligence_api, intelligence_page
 from sentry.territory import territory_engine
 from sentry.chat_store import chat_archive
 from sentry.chat_web import chat_api, chat_context_api, chat_export_csv, chat_page
@@ -41,6 +42,8 @@ def _radar_live(geo):
 
 
 def _persistent_db_configured():
+    if os.getenv("DATABASE_URL", "").strip():
+        return True
     path = Path(DB_PATH)
     # Render's repository/workdir filesystem is ephemeral. Absolute mount paths
     # (or another deployment's persistent path) are treated as intentionally persistent.
@@ -53,7 +56,7 @@ def _readiness():
         "discord": bot.is_ready(),
         "global_radar": _radar_live(geo),
         "territory_engine": territory_engine.ready,
-        "alert_channel_configured": bool(ALERT_CHANNEL_ID),
+        "legacy_scramble_channel": bool(ALERT_CHANNEL_ID),
     }
     required = ("discord", "global_radar", "territory_engine")
     return all(checks[name] for name in required), checks, geo
@@ -76,13 +79,14 @@ async def health(request):
     chat = await asyncio.to_thread(chat_archive.stats)
     payload = {
         "service": "RAF SENTRY",
+        "role": "RAF intelligence and operations platform",
         "ready": ready,
         "discord_connected": bot.is_ready(),
         "discord_guilds": len(bot.guilds),
         "discord_latency_ms": round(bot.latency * 1000, 1) if bot.is_ready() else None,
         "discord_modules": [
-            "core", "moderation", "intelligence", "automod", "global_radar",
-            "operations", "training", "patrols", "weather", "watchlists",
+            "core", "moderation", "intelligence", "strategic_intelligence", "operational_memory",
+            "automod", "global_radar", "operations", "training", "patrols", "weather", "watchlists",
             "territory_admin", "analytics", "raf_roster", "raf_identity", "chat_intelligence",
         ],
         "automod": os.getenv("SENTRY_AUTOMOD", "false").lower() == "true",
@@ -91,6 +95,8 @@ async def health(request):
         "radar_snapshot_users": geo.get("map_user_count", geo.get("server_user_count")),
         "radar_page": "/radar",
         "radar_api": "/api/radar",
+        "intelligence_page": "/intel",
+        "intelligence_api": "/api/intelligence",
         "territory_api": "/api/territory",
         "chat_page": "/radar/chat",
         "chat_api": "/api/chatlog",
@@ -98,7 +104,7 @@ async def health(request):
         "territory_ready": territory_engine.ready,
         "territory_map_version": territory_engine.version,
         "territory_coverage_status": territory_engine.coverage_status,
-        "alert_channel_configured": bool(ALERT_CHANNEL_ID),
+        "legacy_scramble_channel_configured": bool(ALERT_CHANNEL_ID),
         "persistent_database_configured": _persistent_db_configured(),
         "readiness_checks": checks,
         "geofs_headless": geo,
@@ -136,10 +142,13 @@ async def territory_api(request):
 async def homepage(request):
     return web.json_response({
         "service": "RAF SENTRY",
+        "role": "intelligence and operations platform",
         "status": "/health",
         "ready": "/ready",
         "radar": "/radar",
+        "intelligence": "/intel",
         "radar_api": "/api/radar",
+        "intelligence_api": "/api/intelligence",
         "territory_api": "/api/territory",
         "staff_chat_intelligence": "/radar/chat",
     })
@@ -151,9 +160,12 @@ async def run_web():
     app.router.add_get("/health", health)
     app.router.add_get("/ready", ready)
     app.router.add_get("/radar", radar_page)
+    app.router.add_get("/intel", intelligence_page)
+    app.router.add_get("/intelligence", intelligence_page)
     app.router.add_get("/radar/chat", chat_page)
     app.router.add_get("/chatlog", chat_page)
     app.router.add_get("/api/radar", radar_api)
+    app.router.add_get("/api/intelligence", intelligence_api)
     app.router.add_get("/api/territory", territory_api)
     app.router.add_get("/api/chatlog", chat_api)
     app.router.add_get("/api/chatlog/context/{message_id}", chat_context_api)
@@ -174,14 +186,20 @@ async def on_ready():
 @bot.tree.command(name="sentry_help", description="Show RAF SENTRY systems")
 async def sentry_help(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="RAF SENTRY — COMMAND CENTRE",
+        title="RAF SENTRY — INTELLIGENCE & OPERATIONS",
         colour=0x65FF88,
-        description="Surveillance, Engagement & Network Tracking and Reconnaissance System\nOne bot for worldwide GeoFS radar, MRP intelligence, RAF operations, training, administration and alerts.",
+        description=(
+            "RAF's analysis layer for the worldwide GeoFS picture: strategic intelligence, historical baselines, "
+            "operational memory, after-action reconstruction and measured collection reliability.\n"
+            "The established tracker remains the primary scramble/alarm system; SENTRY focuses on understanding what the picture means."
+        ),
     )
+    embed.add_field(name="Strategic intelligence", value="`/sentry_intel picture` `/sentry_intel anomalies` `/sentry_intel force` `/sentry_intel daily` `/sentry_intel reliability` `/sentry_intel after_action`", inline=False)
+    embed.add_field(name="Operational memory", value="`/sentry_intel memory_add` `/sentry_intel memory_recent` `/sentry_intel memory_search`", inline=False)
     embed.add_field(name="Global radar / territory", value="`/sentry_radar` `/sentry_track` `/sentry_near` `/sentry_forces` `/sentry_pilotstats` `/sentry_intrusions` `/sentry_territory` `/sentry_territories` `/sentry_map` `/sentry_satellite`", inline=False)
+    embed.add_field(name="Operational picture", value="`/sentry_sitrep` `/sentry_sector` `/sentry_force_compare` `/sentry_airspace_alert` · web `/intel`", inline=False)
     embed.add_field(name="Chat intelligence", value="`/sentry_chat_search` `/sentry_chat_user` `/sentry_chat_callsign` `/sentry_chat_mrp` `/sentry_chat_ops` `/sentry_chat_combat` `/sentry_chat_context` `/sentry_chat_stats`", inline=False)
     embed.add_field(name="RAF roster verification", value="`/raf_register` `/raf_approve` `/raf_add` `/raf_remove` `/raf_lookup` `/raf_roster` `/raf_pending`", inline=False)
-    embed.add_field(name="Operational briefings", value="`/sentry_sitrep` `/sentry_sector` `/sentry_force_compare` `/sentry_airspace_alert`", inline=False)
     embed.add_field(name="Live search / proximity", value="`/sentry_search` `/sentry_search_keyword` `/sentry_pilot_near_pilot` `/sentry_pilot_near_airport` `/sentry_formation`", inline=False)
     embed.add_field(name="Pilot identity", value="`/sentry_link_geofs` `/sentry_verify_link` `/sentry_unlink_geofs` `/sentry_user_info`", inline=False)
     embed.add_field(name="RAF patrols", value="`/sentry_patrol_start` `/sentry_patrol_end` `/sentry_patrol_stats` `/sentry_patrol_leaderboard` `/sentry_patrollers`", inline=False)
@@ -192,7 +210,7 @@ async def sentry_help(interaction: discord.Interaction):
     embed.add_field(name="Advanced admin / analytics", value="`/sentry_territory_add` `/sentry_territory_remove` `/sentry_territory_reload` `/sentry_callsign_change` `/sentry_intruder_leaderboard` `/sentry_risk` `/sentry_trainer_assignment`", inline=False)
     embed.add_field(name="Intelligence / staff", value="`/sentry_pilot` `/sentry_profile_set` `/sentry_event` `/sentry_note` `/sentry_notes`", inline=False)
     embed.add_field(name="Moderation", value="`/sentry_warn` `/sentry_timeout` `/sentry_kick` `/sentry_ban` `/sentry_announce` `/sentry_modhistory`", inline=False)
-    embed.set_footer(text="Live GeoFS telemetry is observational. RAF roster verification is staff-controlled. Official GMRP validation remains separate.")
+    embed.set_footer(text="Live telemetry is observational. Force tags are claimed callsign tags. SENTRY does not infer hostile intent from movement alone.")
     await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
@@ -209,9 +227,9 @@ async def sentry_status(interaction: discord.Interaction):
     embed.add_field(name="Territory", value="READY" if territory_engine.ready else "DEGRADED", inline=True)
     embed.add_field(name="Coverage", value=territory_engine.coverage_status, inline=True)
     embed.add_field(name="Chat archive", value=f"{'ON' if chat.get('enabled') else 'OFF'} · {chat.get('storage')} · {chat.get('messages', 0):,} msgs", inline=True)
-    embed.add_field(name="Alert channel", value="CONFIGURED" if ALERT_CHANNEL_ID else "NOT SET", inline=True)
+    embed.add_field(name="Scramble channel", value="EXTERNAL TRACKER / SENTRY OFF" if not ALERT_CHANNEL_ID else "LEGACY SENTRY CHANNEL CONFIGURED", inline=True)
     embed.add_field(name="History DB", value="PERSISTENT" if _persistent_db_configured() else "EPHEMERAL", inline=True)
-    embed.set_footer(text="Use /sentry_satellite for GeoFS diagnostics and /ready for public-service readiness.")
+    embed.set_footer(text="Use /sentry_intel reliability for measured collection continuity and /intel for the strategic dashboard.")
     await interaction.response.send_message(embed=embed)
 
 
@@ -235,12 +253,6 @@ async def sentry_history(interaction: discord.Interaction, callsign: str):
     if not interaction.guild_id:
         return await interaction.response.send_message("Server only.", ephemeral=True)
     await interaction.response.send_message(f"Manual records for **{discord.utils.escape_markdown(callsign[:64])}**: {store.count(interaction.guild_id, callsign)}. Not radar verified.")
-
-
-@bot.tree.command(name="sentry_scramble", description="Issue a manual roleplay scramble alert")
-@app_commands.checks.has_permissions(manage_guild=True)
-async def sentry_scramble(interaction: discord.Interaction, callsign: str):
-    await interaction.response.send_message("**MANUAL ROLEPLAY ALERT — NOT LIVE RADAR**\n" + respond("scramble", callsign=callsign), allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.tree.error
