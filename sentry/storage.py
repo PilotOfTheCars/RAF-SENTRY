@@ -98,7 +98,7 @@ class Store:
         aliases_text = '|'.join(sorted(aliases))[:1800]
         self.db.execute("""
             INSERT INTO geofs_pilot_stats(pilot_key,acid,sightings,aliases,last_callsign,last_force,last_aircraft,last_lat,last_lon,max_alt_ft,max_speed_kt,distance_nm)
-            VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?)
+            VALUES(?,?,1,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(pilot_key) DO UPDATE SET
               acid=COALESCE(excluded.acid,geofs_pilot_stats.acid),
               last_seen=CURRENT_TIMESTAMP,
