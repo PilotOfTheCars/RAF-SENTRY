@@ -93,3 +93,5 @@ class Intelligence(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(Intelligence(bot))
+    from sentry.ai_officer import AIOfficer
+    await bot.add_cog(AIOfficer(bot))
