@@ -139,7 +139,6 @@ class CloudflareOfficerClient:
             "messages": messages,
             "max_tokens": MAX_OUTPUT_TOKENS,
             "temperature": 0.2,
-            "options": {"rejectIfBusy": True},
         }
         timeout = aiohttp.ClientTimeout(total=40, connect=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
