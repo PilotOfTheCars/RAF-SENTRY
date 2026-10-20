@@ -1,11 +1,10 @@
-"""RAM-light GeoFS traffic collector for RAF SENTRY.
+"""RAM-light GeoFS traffic + chat collector for RAF SENTRY.
 
-The local ``/update`` probe is retained for session diagnostics, but the radar's
-primary traffic source is GeoFS's much slower ``/map`` snapshot.  Live GeoFS
-research in 2026 shows ``/update`` is short-range/session-bound while ``/map``
-contains the broad/global multiplayer picture.  The map request does not need a
-browser renderer, Cesium, or aircraft models, so it is suitable for Render's
-small free instance.
+The global radar uses GeoFS's slower ``/map`` snapshot.  Authenticated
+``/update`` polling is retained for the local/session stream and is also the
+source of GeoFS chat: responses can contain ``chatMessages`` and ``lastMsgId``.
+When the bot-only chat archive is enabled, those messages are persisted through
+``sentry.chat_store`` before the cursor advances.
 
 Account/session values are read only from environment secrets and are never
 returned by status endpoints.
@@ -17,6 +16,8 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
+
+from sentry.chat_store import chat_archive
 
 
 def _form_pairs(data):
@@ -53,6 +54,14 @@ def _derive_map_url(update_url):
         return "https://mps.geo-fs.com/map"
 
 
+def _chat_feed_present(data):
+    """Return True when a GeoFS /update response exposes the chat protocol."""
+    return isinstance(data, dict) and (
+        isinstance(data.get("chatMessages"), list)
+        or isinstance(data.get("lastMsgId"), int)
+    )
+
+
 class HeadlessProbe:
     def __init__(self):
         self.enabled = os.getenv("GEOFS_HEADLESS_ENABLED", "false").lower() == "true"
@@ -65,9 +74,6 @@ class HeadlessProbe:
         self.alt_m = float(os.getenv("GEOFS_ALT_M", "0"))
         self.aircraft_id = int(os.getenv("GEOFS_AIRCRAFT_ID", "2"))
         self.interval = max(0.5, float(os.getenv("GEOFS_POLL_SECONDS", "0.5")))
-        # /map is a broad snapshot intended for a much slower cadence than the
-        # local /update stream.  Ten seconds matches observed GeoFS map behavior
-        # and keeps SENTRY polite/lightweight.
         self.map_interval = max(5.0, float(os.getenv("GEOFS_MAP_SECONDS", "10")))
 
         self.state = "disabled"
@@ -94,6 +100,13 @@ class HeadlessProbe:
         self.map_last_users_in_response = 0
         self.map_last_error = None
         self.map_last_success_monotonic = None
+
+        # Chat-pipeline diagnostics.  These expose counts/status only, never
+        # message text or session credentials.
+        self.chat_feed_seen = False
+        self.chat_last_batch_count = 0
+        self.chat_messages_ingested = 0
+        self.chat_last_archive_error = None
 
         self.local_update_suspended = False
         self._rejected_update_count = 0
@@ -131,8 +144,8 @@ class HeadlessProbe:
         return time.time() * 1000 + self.server_time_offset_ms
 
     def payload(self):
-        # Normal GeoFS /update shape.  This path is now diagnostic/optional;
-        # broad radar traffic is obtained from /map below.
+        # GeoFS uses ``ci`` as the last chat message ID already consumed.  It is
+        # advanced only after the response has first been offered to ChatArchive.
         return {
             "acid": self.account_id,
             "sid": self.session_id,
@@ -154,9 +167,8 @@ class HeadlessProbe:
 
         while True:
             try:
-                # Do not keep hammering /update when GeoFS has already shown that
-                # it is not assigning this detached client.  The radar does not
-                # need /update anymore because /map is the global source.
+                # /update is required for GeoFS chat.  Suspend only if GeoFS is
+                # neither assigning the detached client nor exposing chat fields.
                 if self.credentials_configured and not self.local_update_suspended:
                     await self._poll_update()
 
@@ -170,10 +182,21 @@ class HeadlessProbe:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                # Keep the collector alive even if one source misbehaves.
                 self.last_error = f"{type(exc).__name__}: {exc}"[:160]
 
             await asyncio.sleep(self.interval)
+
+    async def _archive_chat(self, data):
+        """Persist any chat batch from a GeoFS /update response off-loop."""
+        if not _chat_feed_present(data):
+            return 0
+        self.chat_feed_seen = True
+        messages = data.get("chatMessages")
+        self.chat_last_batch_count = len(messages) if isinstance(messages, list) else 0
+        inserted = await asyncio.to_thread(chat_archive.ingest_response, data)
+        self.chat_messages_ingested += max(0, int(inserted or 0))
+        self.chat_last_archive_error = chat_archive.last_error
+        return inserted
 
     async def _poll_update(self):
         try:
@@ -196,6 +219,9 @@ class HeadlessProbe:
                 midpoint = (request_started + request_finished) / 2
                 self.server_time_offset_ms = float(server_time) - midpoint
 
+            # IMPORTANT: archive before _consume advances chat_message_id/ci.
+            await self._archive_chat(data)
+            chat_present = _chat_feed_present(data)
             self._consume(data, source="update")
             self.poll_successes += 1
             self.last_error = None
@@ -203,6 +229,11 @@ class HeadlessProbe:
             if self.my_id:
                 self._rejected_update_count = 0
                 self.state = "connected"
+            elif chat_present:
+                # A detached collector can still be useful if GeoFS is serving
+                # the chat cursor/messages.  Do not disable /update in that case.
+                self._rejected_update_count = 0
+                self.state = "chat_feed_connected"
             elif any(k in data for k in ("myId", "users", "userCount", "serverTime")):
                 self._rejected_update_count += 1
                 self.state = "session_rejected_or_unassigned"
@@ -218,11 +249,7 @@ class HeadlessProbe:
             self.last_error = f"{type(exc).__name__}: {exc}"[:160]
 
     async def _poll_map(self):
-        """Fetch GeoFS's broad/global multiplayer snapshot.
-
-        A 2026 live GeoFS ATC implementation successfully uses GET /map without
-        credentials.  This is intentionally slow-polled and read-only.
-        """
+        """Fetch GeoFS's broad/global multiplayer snapshot."""
         try:
             async with self._session.get(
                 self.map_url,
@@ -245,9 +272,7 @@ class HeadlessProbe:
             self.map_last_error = None
             self.map_state = "connected"
 
-            # A healthy global map is sufficient for radar even when the
-            # detached /update session cannot obtain myId.
-            if not self.my_id:
+            if not self.my_id and not self.chat_feed_seen:
                 self.state = "global_map_connected"
         except asyncio.CancelledError:
             raise
@@ -277,16 +302,13 @@ class HeadlessProbe:
         if source == "map":
             self.map_last_users_in_response = len(users)
             self.server_user_count = self.map_user_count
-            # Legacy fields are mirrored so the existing radar HUD immediately
-            # displays useful global-feed diagnostics without a frontend change.
             self.last_http_status = self.map_last_http_status
             self.last_response_keys = self.map_last_response_keys
             self.last_response_bytes = self.map_last_response_bytes
             self.last_users_in_response = len(users)
-        else:
-            if self.map_poll_successes == 0:
-                self.server_user_count = self.local_user_count
-                self.last_users_in_response = len(users)
+        elif self.map_poll_successes == 0:
+            self.server_user_count = self.local_user_count
+            self.last_users_in_response = len(users)
 
         now = time.monotonic()
         updated = 0
@@ -321,8 +343,6 @@ class HeadlessProbe:
 
     def _expire_contacts(self, now=None):
         now = time.monotonic() if now is None else now
-        # /map normally refreshes much slower than /update, so allow several map
-        # cycles before declaring an aircraft stale.
         lifetime = max(30.0, self.map_interval * 3.0)
         for uid in [k for k, v in self.contacts.items() if now - v["seen"] > lifetime]:
             self.contacts.pop(uid, None)
@@ -342,6 +362,12 @@ class HeadlessProbe:
             "last_response_bytes": self.last_response_bytes,
             "last_users_in_response": self.last_users_in_response,
             "last_error": self.last_error,
+            "chat_feed_seen": self.chat_feed_seen,
+            "chat_cursor": self.chat_message_id,
+            "chat_last_batch_count": self.chat_last_batch_count,
+            "chat_messages_ingested_this_process": self.chat_messages_ingested,
+            "chat_archive_enabled": chat_archive.enabled,
+            "chat_archive_last_error": self.chat_last_archive_error,
             "map_state": self.map_state,
             "map_poll_successes": self.map_poll_successes,
             "map_last_http_status": self.map_last_http_status,
